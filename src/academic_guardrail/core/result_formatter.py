@@ -1,6 +1,8 @@
 """Plain text presentation shared by CLI and MCP; no decision logic lives here."""
 
-from academic_guardrail.core.models import Citation, VerificationResult, SourceLocation, DocumentAuditReport
+from academic_guardrail.core.models import (
+    Citation, CitationConfirmation, DocumentAuditReport, SourceLocation, VerificationResult,
+)
 from academic_guardrail.core.ref_resolver import ReferenceResolver
 
 
@@ -31,6 +33,16 @@ def format_counts(report: DocumentAuditReport) -> str:
 def format_diagnostic(diagnostic) -> str:
     location = f" · {format_location(diagnostic.location)}" if diagnostic.location else ""
     return f"{diagnostic.code}: {diagnostic.message}{location}"
+
+
+def format_citation_confirmation(marker: str, confirmation: CitationConfirmation) -> str:
+    if confirmation.reason == "UNPARSED":
+        return f"引用待确认：请核对 {marker} 的作者写法及对应的书目条目。"
+    if confirmation.reason == "NO_MATCH":
+        return f"引用待确认：{marker} 未能对应到书目条目。请核对正文标记和参考文献表。"
+    candidates = "、".join(confirmation.candidate_citation_ids)
+    detail = f"（{candidates}）" if candidates else ""
+    return f"引用待确认：{marker} 无法唯一对应到书目条目{detail}。请确认这处引用指向哪篇文献。"
 
 
 def format_result(result: VerificationResult, detail: str = "compact") -> str:

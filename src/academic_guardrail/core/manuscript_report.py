@@ -11,16 +11,17 @@ from academic_guardrail.core.followup_report import (
     review_quotes_html, write_new_html,
 )
 from academic_guardrail.core.local_evidence import snapshot_bytes, source_status
-from academic_guardrail.core.models import DocumentAuditReport
+from academic_guardrail.core.models import Citation, CitationConfirmation, DocumentAuditReport
 from academic_guardrail.core.reporter import ReportGenerator
+from academic_guardrail.core.result_formatter import format_citation_confirmation
 from academic_guardrail.core.review_store import ReviewStore
 
 
-STATE_LABELS = {"REVIEWED": "已保存客户端判断", "PENDING": "等待客户端判断",
+STATE_LABELS = {"PENDING": "等待客户端判断", "NEEDS_CONFIRMATION": "待确认引用",
                 "BLOCKED": "暂缺可用证据或来源", "MULTIPLE_REVIEWS": "有多条独立判断，未指定采用哪条"}
 FOLLOWUP_LABELS = {"NO_SAVED_RESULT": "已保存补查请求，尚无检索结果", "FAILED": "补查执行失败",
                    "PENDING_REVIEW": "补查证据包已准备，等待客户端判断", "REVIEWED": "已保存补查后的判断",
-                   "BLOCKED": "文件已发生变化或缺失，补查证据包已转为历史快照"}
+                   "HISTORICAL": "该补查属于历史快照"}
 
 
 def _bind_chains(manuscript: dict, report: DocumentAuditReport, chains: list[dict]) -> dict:
@@ -49,9 +50,22 @@ def _bind_chains(manuscript: dict, report: DocumentAuditReport, chains: list[dic
     return by_occurrence
 
 
+def _restore_legacy_confirmation(row: dict, citation: Citation) -> dict:
+    """Older queues grouped unresolved bibliography keys and unavailable papers under BLOCKED."""
+    if row["state"] != "BLOCKED" or row["packet_id"] or citation.parse_status == "PARSED":
+        return row
+    if citation.parse_status == "AMBIGUOUS":
+        confirmation = CitationConfirmation(reason="AMBIGUOUS", candidate_citation_ids=[citation.id])
+    else:
+        confirmation = CitationConfirmation(reason="NO_MATCH")
+    return {**row, "state": "NEEDS_CONFIRMATION", "citation_confirmation": confirmation.model_dump(),
+            "reason": format_citation_confirmation(row["marker"], confirmation)}
+
+
 def _resolve_row(original: dict, chains: list[dict], selected_id: str | None, paper_status: str,
                  manuscript_status: str) -> dict:
-    row = {**original, "source_status": paper_status, "review_id": None, "conclusion": None}
+    row = {**original, "source_status": paper_status, "review_id": None, "conclusion": None,
+           "historical_review_id": None, "historical_conclusion": None}
     records = {stage["record"]["review_id"]: stage["record"]
                for chain in chains for stage in (chain["before"], chain["after"]) if stage}
     row["review_ids"] = list(records)
@@ -61,16 +75,22 @@ def _resolve_row(original: dict, chains: list[dict], selected_id: str | None, pa
         # A child has a verified parent link. Independent judgments have no supersession order.
         final_stage = chains[0]["after"] or chains[0]["before"]
         selected_id = final_stage["record"]["review_id"]
-    if selected_id:
+    # A saved record always describes the original bytes. Select a current
+    # conclusion only when both the draft and this occurrence's paper still match.
+    files_current = manuscript_status == paper_status == "CURRENT"
+    if not files_current and row["state"] == "PENDING":
+        row.update(state="HISTORICAL" if records else "BLOCKED",
+                   reason=f"稿件快照 · {manuscript_status}，原文快照 · {paper_status}。请用当前文件重新准备审查。")
+        if selected_id:
+            row.update(historical_review_id=selected_id, historical_conclusion=records[selected_id]["judgment"]["conclusion"])
+    elif selected_id:
         row.update(state="REVIEWED", reason="", review_id=selected_id, conclusion=records[selected_id]["judgment"]["conclusion"])
     elif chains:
         row.update(state="MULTIPLE_REVIEWS", reason="Use the optional review_ids map to select a saved judgment.")
-    elif row["state"] == "PENDING" and (manuscript_status != "CURRENT" or paper_status != "CURRENT"):
-        row.update(state="BLOCKED", reason=f"Manuscript: {manuscript_status}. Local paper: {paper_status}. Prepare a new review for the current files.")
     return row
 
 
-def _followup_progress(store: ReviewStore, row: dict, chains: list[dict], manuscript_status: str) -> dict | None:
+def _followup_progress(store: ReviewStore, row: dict, chains: list[dict]) -> dict | None:
     if not row["packet_id"]:
         return None
     attempt = store.followup_attempt(row["packet_id"])
@@ -85,21 +105,20 @@ def _followup_progress(store: ReviewStore, row: dict, chains: list[dict], manusc
             return None
     if before is None or before["record"]["review_sha256"] != attempt["review_sha256"]:
         raise ValueError("Follow-up request does not belong to this occurrence's saved judgment")
-    if attempt["status"] in {"FAILED", "NO_SAVED_RESULT"}:
-        return attempt
-    # Validate an unreviewed child too, so a client can safely resume from its returned packet ID.
-    child = store.load_packet(attempt["packet_id"])
-    context = store.load_context(child.packet_id)
-    if (context is None or context.round != 1 or context.packet_sha256 != attempt["packet_sha256"]
-            or context.parent_review_id != attempt["review_id"] or context.parent_review_sha256 != attempt["review_sha256"]
-            or context.source != before["context"].source or context.retrieval_status != attempt["status"]
-            or child.reference.get("manuscript_occurrence") != before["packet"].reference.get("manuscript_occurrence")):
-        raise ValueError("Follow-up packet does not match the saved manuscript request")
-    reviewed = any(chain["after"] and chain["after"]["packet"].packet_id == child.packet_id for chain in chains)
-    status = "REVIEWED" if reviewed else "PENDING_REVIEW"
-    if not reviewed and (row["source_status"] != "CURRENT" or manuscript_status != "CURRENT"):
-        status = "BLOCKED"
-    return {**attempt, "retrieval_status": attempt["status"], "status": status}
+    if attempt["status"] not in {"FAILED", "NO_SAVED_RESULT"}:
+        # Validate an unreviewed child too, so a client can safely resume from its returned packet ID.
+        child = store.load_packet(attempt["packet_id"])
+        context = store.load_context(child.packet_id)
+        if (context is None or context.round != 1 or context.packet_sha256 != attempt["packet_sha256"]
+                or context.parent_review_id != attempt["review_id"] or context.parent_review_sha256 != attempt["review_sha256"]
+                or context.source != before["context"].source or context.retrieval_status != attempt["status"]
+                or child.reference.get("manuscript_occurrence") != before["packet"].reference.get("manuscript_occurrence")):
+            raise ValueError("Follow-up packet does not match the saved manuscript request")
+        reviewed = any(chain["after"] and chain["after"]["packet"].packet_id == child.packet_id for chain in chains)
+        attempt = {**attempt, "retrieval_status": attempt["status"], "status": "REVIEWED" if reviewed else "PENDING_REVIEW"}
+    if row["state"] == "HISTORICAL":
+        return {**attempt, "recorded_status": attempt["status"], "status": "HISTORICAL"}
+    return attempt
 
 
 def _occurrence_html(row: dict, chains: list[dict], source: dict) -> str:
@@ -107,21 +126,28 @@ def _occurrence_html(row: dict, chains: list[dict], source: dict) -> str:
     outcome = row["conclusion"] or state
     parts = [f"<section class='scope' data-occurrence-id='{escape(row['occurrence_id'])}' "
              f"data-review-outcome='{escape(outcome)}'>"]
-    if row["conclusion"]:
-        conclusion = row["conclusion"]
-        chosen = next(stage["record"] for chain in chains for stage in (chain["before"], chain["after"])
-                      if stage and stage["record"]["review_id"] == row["review_id"])
-        parts.extend([f"<h4>客户端判断 · {escape(CONCLUSION_LABELS[conclusion])} ({escape(conclusion)})</h4>",
-                      f"<p>{escape(chosen['judgment']['rationale'])}</p>", "<h4>逐字引文与坐标</h4>",
-                      review_quotes_html(chosen)])
-    else:
+    chosen_id = row["review_id"] or row["historical_review_id"]
+    if state == "HISTORICAL":
+        parts.append("<h4>历史判断 · 当前版本待重审</h4>")
+    elif chosen_id is None:
         parts.append(f"<h4>客户端语义审查 · {escape(state)} · {STATE_LABELS[state]}</h4>")
     if row["reason"]:
         parts.append(f"<p>{escape(row['reason'])}</p>")
+    if chosen_id:
+        chosen = next(stage["record"] for chain in chains for stage in (chain["before"], chain["after"])
+                      if stage and stage["record"]["review_id"] == chosen_id)
+        conclusion = chosen["judgment"]["conclusion"]
+        heading = "保存时的判断" if state == "HISTORICAL" else "客户端判断"
+        quotes_heading = "历史原文的逐字引文与坐标" if state == "HISTORICAL" else "逐字引文与坐标"
+        parts.extend([f"<h4>{heading} · {escape(CONCLUSION_LABELS[conclusion])} ({escape(conclusion)})</h4>",
+                      f"<p>{escape(chosen['judgment']['rationale'])}</p>", f"<h4>{quotes_heading}</h4>",
+                      review_quotes_html(chosen)])
     if row["followup"]:
         progress = row["followup"]
         parts.append(f"<p>本地追补 · <strong>{escape(progress['status'])}</strong> · {FOLLOWUP_LABELS[progress['status']]}"
                      f"<br>初次审查记录 · {escape(progress['review_id'])}</p>")
+        if progress.get("recorded_status"):
+            parts.append(f"<p>保存时的补查进度 · {FOLLOWUP_LABELS[progress['recorded_status']]}</p>")
         if progress.get("packet_id"):
             parts.append(f"<p>补查证据包 · {escape(progress['packet_id'])} · SHA-256 · {escape(progress['packet_sha256'])}</p>")
         if progress.get("error"):
@@ -163,20 +189,29 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
                                 manuscript_id=manuscript_id, source_states=source_states)
     by_occurrence = _bind_chains(manuscript, report, chains)
     rows, sections = [], {}
-    for key, original in manuscript["packets"].items():
+    for result in report.results:
+        if result.claim is None:
+            continue
+        key = result.claim.occurrence_id
+        original = _restore_legacy_confirmation(manuscript["packets"][key], result.citation)
         source = manuscript["sources"].get(original["source_path"], {})
         paper_status = source_states.get((original["source_path"], source.get("sha256")), "UNKNOWN")
         row = _resolve_row(original, by_occurrence[key], selected.get(key), paper_status, manuscript_status)
-        row["followup"] = _followup_progress(store, row, by_occurrence[key], manuscript_status)
+        row["followup"] = _followup_progress(store, row, by_occurrence[key])
         rows.append(row)
         sections[key] = _occurrence_html(row, by_occurrence[key], source)
 
     counts = Counter(row["state"] for row in rows)
+    current = Counter(row["conclusion"] for row in rows if row["state"] == "REVIEWED")
+    conclusion_counts = {key: current[key] for key in CONCLUSION_LABELS}
+    conclusion_summary = " · ".join(f"{label} {current[key]}" for key, label in CONCLUSION_LABELS.items())
     followups = Counter(row["followup"]["status"] for row in rows if row["followup"])
     checked_at = datetime.now(timezone.utc).isoformat()
     summary = (f"<section class='scope'><h2>整稿客户端语义审查</h2><p>共 {len(rows)} 处正文引用 · "
-               f"已记录 {counts['REVIEWED']} · 待判断 {counts['PENDING']} · 受阻 {counts['BLOCKED']} · "
-               f"多条独立判断 {counts['MULTIPLE_REVIEWS']}</p>"
+               f"当前有效判断 {counts['REVIEWED']} · 历史判断待重审 {counts['HISTORICAL']} · 待确认引用 {counts['NEEDS_CONFIRMATION']} · "
+               f"待判断 {counts['PENDING']} · 受阻 {counts['BLOCKED']} · 多条独立判断 {counts['MULTIPLE_REVIEWS']}</p>"
+               f"<p>当前有效判断明细 · {conclusion_summary}</p>"
+               "<p>“当前”以本次导出时的稿件和原文为准。文件变更后请重新导出报告。</p>"
                f"<p>补查证据包待判断 {followups['PENDING_REVIEW']} · 已请求尚无结果 {followups['NO_SAVED_RESULT']} · 补查失败 {followups['FAILED']}</p><p>{BOUNDARY}</p>"
                f"<p>稿件快照 · <strong>{escape(manuscript_status)}</strong> · {escape(SOURCE_LABELS[manuscript_status])}"
                f"<br>{escape(manuscript['document_path'])}<br>SHA-256 · {escape(manuscript['manuscript_sha256'])}"
@@ -185,6 +220,8 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
     write_new_html(destination, document)
     return {"output_path": str(resolved), "manuscript_id": manuscript_id, "manuscript_sha256": manuscript["manuscript_sha256"],
             "manuscript_status": manuscript_status, "total_occurrences": len(rows), "reviewed_count": counts["REVIEWED"],
+            "historical_count": counts["HISTORICAL"], "needs_confirmation_count": counts["NEEDS_CONFIRMATION"],
+            "current_conclusion_counts": conclusion_counts,
             "pending_count": counts["PENDING"], "blocked_count": counts["BLOCKED"], "multiple_review_count": counts["MULTIPLE_REVIEWS"],
             "pending_followup_count": followups["PENDING_REVIEW"],
             "occurrences": rows, "semantic_judgment_verified": False}

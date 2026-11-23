@@ -95,18 +95,10 @@ async def review_draft(draft: Path, refs: Path, source: Path, output: Path) -> d
                                           for row in rows if row["state"] == "BLOCKED"]}
 
 
-async def validate(output: Path, pdf: Path | None) -> dict:
-    output.mkdir(parents=True, exist_ok=False)
-    refs = output / "references"
-    refs.mkdir()
-    reference = pdf if pdf else EXAMPLES / "manuscript_refs" / "simclr.txt"
-    source = refs / reference.name
-    shutil.copyfile(reference, source)
-    markdown = output / "draft.md"
-    shutil.copyfile(EXAMPLES / "manuscript_review.md", markdown)
-    docx = output / "draft.docx"
+def write_numbered_word(markdown_text: str, destination: Path) -> None:
+    """Build the Word equivalent of a numbered Markdown example using real list numbering."""
     document = Document()
-    body, bibliography = markdown.read_text(encoding="utf-8").split("## References\n", 1)
+    body, bibliography = markdown_text.split("## References\n", 1)
     for line in body.splitlines():
         if line.strip():
             document.add_paragraph(line.lstrip("# "))
@@ -117,7 +109,20 @@ async def validate(output: Path, pdf: Path | None) -> dict:
             _, _, text = entry.partition("] ")
             assert text, f"Expected a numbered reference in the Markdown fixture: {entry}"
             document.add_paragraph(text, style="List Number")
-    document.save(docx)
+    document.save(destination)
+
+
+async def validate(output: Path, pdf: Path | None) -> dict:
+    output.mkdir(parents=True, exist_ok=False)
+    refs = output / "references"
+    refs.mkdir()
+    reference = pdf if pdf else EXAMPLES / "manuscript_refs" / "simclr.txt"
+    source = refs / reference.name
+    shutil.copyfile(reference, source)
+    markdown = output / "draft.md"
+    shutil.copyfile(EXAMPLES / "manuscript_review.md", markdown)
+    docx = output / "draft.docx"
+    write_numbered_word(markdown.read_text(encoding="utf-8"), docx)
     results = []
     for draft in (markdown, docx):
         results.append(await review_draft(draft, refs, source, output / draft.suffix[1:]))

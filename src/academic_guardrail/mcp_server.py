@@ -269,7 +269,8 @@ async def prepare_manuscript_review(file_path: str, refs_dir: str,
     """Start a whole .md/.docx audit with local reference files. Return one row per in-text occurrence.
 
     Read every PENDING row's packet from offset 0 with read_claim_evidence. Use record_claim_review,
-    then generate_manuscript_review_report for one HTML including repeated, missing and blocked citations.
+    then generate_manuscript_review_report for one HTML. Keep NEEDS_CONFIRMATION rows for the author
+    to resolve and BLOCKED rows for unavailable sources.
     Full text covers the extracted article body; select abstract for an abstract-first review.
     """
     from academic_guardrail.core.manuscript_review import prepare_manuscript
@@ -289,7 +290,8 @@ async def generate_manuscript_review_report(manuscript_id: str, output_path: str
 
     Saved reviews and their follow-ups are discovered automatically. If an occurrence has multiple
     independent judgments, all are shown. Optionally select one with {occurrence_id: review_id}.
-    Draft and paper hashes are rechecked while exporting; changed files are marked as historical.
+    Draft and paper hashes are rechecked while exporting. Historical judgments keep their quotes
+    and appear separately from current conclusions and counts. Unbound citations await confirmation.
     """
     from academic_guardrail.core.manuscript_report import save_manuscript_report
     from academic_guardrail.core.review_store import ReviewStore

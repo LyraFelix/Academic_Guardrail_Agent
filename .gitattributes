@@ -1,3 +1,6 @@
 # Preserve exact historical benchmark bytes recorded in legacy/manifest.json.
 # Historical snapshots retain original line endings and whitespace byte for byte.
 benchmarks/legacy/*.py.txt -text -whitespace
+
+# PDF cross-reference offsets point to exact bytes, including line endings.
+docs/examples/revision_refs/*.pdf binary

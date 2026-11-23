@@ -1,6 +1,6 @@
 # 用一份初稿和参考目录生成整稿报告
 
-准备一个带编号引用和参考文献表的 Markdown 或 Word 初稿，将能取得的参考论文放进一个目录。客户端逐处判断，Academic Guardrail 检查证据编号、逐字引文和来源位置。导出的 HTML 保留已判断、待判断和因来源问题受阻的各处引用。
+准备一份含编号参考文献表的 Markdown 或 Word 初稿，将能取得的参考论文放进一个目录。正文可以混用编号和常见作者年份引用。客户端逐处判断，Academic Guardrail 核对引文和来源位置。作者可以在同一份 HTML 里看到哪些句子需要改，哪些引用还要确认书目，哪些旧判断需要重新审查。
 
 ## 先看完整例子
 
@@ -37,12 +37,32 @@ python -m scripts.validate_manuscript_review --simclr-pdf path/to/simclr.pdf --o
 
 这里的“全文”指解析器提取到的论文正文。文后的参考文献、需要 OCR 的扫描页、复杂表格或附录可能缺失。若断言依赖的实验只见于附录，先查看证据包是否真的有相应段落，再给出判断。
 
-1. **固定稿件和来源。** `prepare_manuscript_review` 读取稿件字节，解析编号引用，记录每处引用的 `occurrence_id`、句子和稿件位置。举例来说，两处 [1] 共用同一篇参考文献，却各有独立的 `packet_id`。默认读取本地论文的可解析全文。缺失原文、来源歧义或撤稿的行都有原因。先看 `parse_diagnostics`，作者年份制等未识别格式可能导致漏掉引用。
+1. **固定稿件和来源。** `prepare_manuscript_review` 读取稿件字节，记录每处引用的 `occurrence_id`、句子和位置。假设书目中只有编号 [2] 符合 Chen 等人、2020 年，那么正文里的 [2] 和 (Chen et al., 2020) 都指向这篇论文，各自有独立的证据包。找不到书目、符合条件的书目有多条，或认得引用但无法可靠拆解署名时，该处标为“待确认引用”。如果书目已经确定，缺少本地原文则标为“来源受阻”。先查看队列里的 `parse_diagnostics`。目前这条工作流要求文末书目带编号，罕见引用格式仍可能漏识别。
 2. **阅读、判断和保存。** 初稿的引用清单一次返回，每处引用的证据单独分页。对每一行 `PENDING`，把该行的 `packet_id` 传给 `read_claim_evidence`，从第 0 项开始读到 `next_offset` 为空。用 `record_claim_review` 提交结论、理由和引文，`expected_packet_sha256` 必须与阅读时相同。确实读完的连续编号可写成 `"reviewed_evidence_ids": ["e1-e91"]`。引文和逐项判断仍使用一个具体编号，例如 `e45`。服务端会拒绝越界、重复或重叠。支持、反驳和证据不足都要求声明全包。只读了一部分时可以记录 `UNCERTAIN`，列出实际读过的编号。
 3. **按需要补查。** 对放不下或希望先读摘要的论文，可显式选择 `initial_scope="abstract"`。记录缺失的数字、条件或其他必要事实，调用 `follow_up_local_claim` 定向查同一篇论文，再读取新包并保存判断。两次判断都留在同一处引用下。[补查工作流](local_followup_guide.md)
-4. **导出一份报告。** `generate_manuscript_review_report` 根据 `manuscript_id` 找到本稿的保存记录。单一补查链展示初判和终判。有多条独立判断时均保留，并标明尚未选择，可用 `review_ids` 对指定引用选择一条。报告保留未完成条目。稿件或原文变更后，历史判断仍有快照可查，修改后的版本需要重新准备。
+4. **导出一份报告。** `generate_manuscript_review_report` 根据 `manuscript_id` 找到保存记录，重新核对稿件和来源文件的内容。单一补查链展示初判和终判。有多条独立判断时均保留，并标明尚未选择，可用 `review_ids` 对指定引用选择一条。换掉一篇 PDF 只影响引用它的旧判断。改动初稿后，旧稿上所有已保存的判断都移入“历史判断待重审”。历史卡片保留原句、旧理由、逐字引文和当时的坐标，当前结论的计数与筛选只收录仍有效的判断。
 
 打开报告后可以按客户端的“矛盾”“证据不足”或“来源受阻”筛选。每张卡片先列稿件中的句子、客户端的理由和逐字引文。核对 PDF 的数字时，一起看引文下面的页码和字符区间。同一张卡片可展开前后判断、来源快照和服务端规则提示。
+
+HTML 记录导出时的状态。换文件后，使用原 `manuscript_id` 重新导出到新路径，可查看哪些旧判断已转入历史。旧快照已经记录的缺号、重号引用，也会在重新导出时显示为待确认。要判断新版内容或找回旧解析器漏掉的引用，再调用 `prepare_manuscript_review`。
+
+作者年份匹配允许用第一作者姓氏简称一篇合著论文。例如 `(Chen, 2020)` 会在编号书目中查找第一作者为 Chen、发表年份为 2020 的条目。符合的有两篇时，报告保留候选。正文明确写了两位作者或“等人”时，匹配还会检查这些署名信息。
+
+## 用 Word 和 Markdown 检查改稿与换 PDF
+
+在仓库根目录运行下面的命令。脚本用两种格式分别回放同一篇五处引用的初稿，实际通过 MCP 保存三条预设判断。打开输出目录中 `docx/` 或 `md/` 下的三个 HTML，可逐处核对这些变化。[示例初稿](examples/mixed_citation_review.md) · [验证脚本](../scripts/validate_manuscript_revisions.py)
+
+```bash
+python -m scripts.validate_manuscript_revisions --output scratch/manuscript_revisions
+```
+
+| 报告 | 当前支持 | 当前反驳 | 历史 | 待确认 |
+| --- | ---: | ---: | ---: | ---: |
+| `initial.html`，初次保存 | 2 | 1 | 0 | 2 |
+| `changed_paper.html`，原路径的 PDF 从 25 个样本改为 40 个 | 1 | 1 | 1 | 2 |
+| `changed_draft.html`，恢复原 PDF，只改初稿 | 0 | 0 | 3 | 2 |
+
+Nguyen 2018 在书目中找不到，Lee 2021 则有两个候选。这两处在三份报告里都能查到原句和位置。换 PDF 后，历史卡片引用的仍是当时读到的“25 个样本”。这个演示验证的是绑定、保存和导出流程，语义判断由脚本预设。
 
 ## 连续编号的离线复验
 
@@ -58,6 +78,7 @@ python -m scripts.replay_review_coverage --runs ../audit_guardrail_20261118_terr
 
 | 想弄清的问题 | 从这里开始 |
 | --- | --- |
+| 为什么有的作者年份引用需要我确认？ | [author_year.py](../src/academic_guardrail/core/author_year.py) 对照编号书目的作者与发表年份，保留无法确定的标记。[manuscript_review.py](../src/academic_guardrail/core/manuscript_review.py) 将原因和候选条目写入队列。 |
 | 同一篇文献被引两次，为什么有两个结果？ | [parser.py](../src/academic_guardrail/core/parser.py) 的 `_add_occurrence` 记录每处正文引用，[manuscript_review.py](../src/academic_guardrail/core/manuscript_review.py) 为每处可审查引用建立独立证据包。 |
 | 怎样避免把别处的引文挂到这句话上？ | [review_store.py](../src/academic_guardrail/core/review_store.py) 在保存时检查稿件、原文和证据快照。[manuscript_report.py](../src/academic_guardrail/core/manuscript_report.py) 按稿件、引用位置和原始证据包重新校验关联。 |
 | 搜索能识别断行，为什么还能回到原字？ | [search_view.py](../src/academic_guardrail/core/search_view.py) 保留从搜索文本到原文的坐标对应关系。[passage_ranking.py](../src/academic_guardrail/core/passage_ranking.py) 挑选候选原段，[passage_structure.py](../src/academic_guardrail/core/passage_structure.py) 查找关联小标题和表头。 |

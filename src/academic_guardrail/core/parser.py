@@ -5,10 +5,11 @@ from bisect import bisect_left, bisect_right
 from pathlib import Path
 from urllib.parse import urlparse
 
+from academic_guardrail.core.author_year import BodyMarker, author_year_markers, publication_year
 from academic_guardrail.core.bibliography import group_end, literal_text, parse_bibtex
 from academic_guardrail.core.exceptions import ParserError
 from academic_guardrail.core.identifiers import DOI_REGEX, clean_doi, extract_doi
-from academic_guardrail.core.models import Citation, ContextClaim, ParsedDocument, ParseDiagnostic
+from academic_guardrail.core.models import Citation, CitationConfirmation, ContextClaim, ParsedDocument, ParseDiagnostic
 from academic_guardrail.core.text_extraction import ExtractedText, read_document
 
 REFERENCE_HEADING = re.compile(r"(?im)^\s*#{0,6}\s*(?:references|bibliography|参考文献)\s*[:：]?\s*$")
@@ -40,7 +41,7 @@ def _mask(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
-def _claim_boundaries(document: ExtractedText, body: str, marker_pattern: re.Pattern):
+def _claim_boundaries(document: ExtractedText, body: str, marker_spans):
     """Index sentence and paragraph boundaries once, in the original coordinate system."""
     paragraph_breaks = {0, len(body), *document.paragraph_starts}
     paragraph_breaks.update(match.end() for match in re.finditer(r"\n[ \t]*\n", body))
@@ -48,8 +49,16 @@ def _claim_boundaries(document: ExtractedText, body: str, marker_pattern: re.Pat
         for heading in MARKDOWN_HEADING.finditer(body):
             paragraph_breaks.update(heading.span())
     paragraphs = sorted(paragraph_breaks)
-    # A period in a citation's optional arguments (e.g. LaTeX [p. 2]) cannot end a claim.
-    prose = marker_pattern.sub(lambda match: _mask(match.group()), body)
+    # A period inside a marker (et al., p. 2, etc.) cannot terminate the claim.
+    spans = sorted(set(marker_spans))
+    pieces, cursor = [], 0
+    for start, end in spans:
+        if end <= cursor:  # A numeric marker can appear inside a parenthetical citation group.
+            continue
+        start = max(start, cursor)
+        pieces.extend([body[cursor:start], _mask(body[start:end])])
+        cursor = end
+    prose = "".join([*pieces, body[cursor:]])
     abbreviations = set()
     for match in ACADEMIC_ABBREVIATION.finditer(prose):
         # 'et al.' can also finish a complete sentence before a new capitalized one.
@@ -62,13 +71,12 @@ def _claim_boundaries(document: ExtractedText, body: str, marker_pattern: re.Pat
     sentence_ends = [m.end() for m in SENTENCE_END.finditer(prose) if m.end() not in abbreviations]
     boundaries = {*paragraphs, *sentence_ends}
     attached = {}
-    for marker in marker_pattern.finditer(body):
-        start, end = marker.span()
+    for start, end in spans:
         block = bisect_right(paragraphs, start)
         preceding = bisect_right(sentence_ends, start)
         # '[1] reports ...' is the subject of its own sentence. 'Result. [1]'
         # attaches backwards only within the same paragraph.
-        continues = CITED_PREDICATE.match(prose, end, paragraphs[block])
+        continues = CITED_PREDICATE.match(body, end, paragraphs[block])
         if preceding and not continues:
             previous = sentence_ends[preceding - 1]
             if previous > paragraphs[block - 1] and not prose[previous:start].strip():
@@ -122,11 +130,11 @@ def _reference(key: str, raw: str, content: str, document: ExtractedText, start:
     head = re.split(r"\[[JMDCRNPS](?:/OL)?\]", content, maxsplit=1, flags=re.I)[0]
     authors, title_field = _reference_fields(head)
     title = re.split(r"\.\s+", title_field, maxsplit=1)[0]
-    year = re.search(r"\b(19\d{2}|20\d{2})\b", content)
+    year = publication_year(content, title)
     location = document.location(start, end)
     return Citation(id=f"cit_{key}", raw_text=raw, doi=extract_doi(content),
                     title=title.strip().rstrip(".") if title and not DOI_REGEX.fullmatch(title.rstrip(".")) else None,
-                    authors=[a.strip() for a in authors if a.strip()], year=int(year.group()) if year else None,
+                    authors=[a.strip() for a in authors if a.strip()], year=int(year[:4]) if year else None,
                     location=location, location_info=f"{document.file_path} Line {location.line}")
 
 
@@ -157,19 +165,20 @@ class DocumentParser:
         else:
             if suffix == ".tex":
                 body = self._latex_references(document, body, parsed)
-                markers = [(match, [k.strip() for k in match.group(1).split(",")]) for match in CITE_COMMAND.finditer(body)]
+                markers = [BodyMarker(*m.span(), f"cit_{key}", m.span()) for m in CITE_COMMAND.finditer(body)
+                           for key in dict.fromkeys(k.strip() for k in m.group(1).split(","))]
             else:
                 body = self._numbered_references(document, body, parsed)
-                markers = []
+                markers = list(author_year_markers(body, parsed.citations)) if suffix in {".md", ".docx", ".txt"} else []
                 for match in NUMBER_MARKER.finditer(body):
                     try:
-                        markers.append((match, _number_keys(match.group(1))))
+                        markers.extend(BodyMarker(*match.span(), f"cit_{key}", match.span())
+                                       for key in _number_keys(match.group(1)))
                     except ValueError as exc:
                         parsed.diagnostics.append(ParseDiagnostic(code="INVALID_CITATION_RANGE", message=str(exc), location=document.location(*match.span())))
-            bounds = _claim_boundaries(document, body, CITE_COMMAND if suffix == ".tex" else NUMBER_MARKER)
-            for match, keys in markers:
-                for key in dict.fromkeys(keys):
-                    self._add_occurrence(parsed, document, body, match.start(), match.end(), f"cit_{key}", bounds)
+            bounds = _claim_boundaries(document, body, (item.group_span for item in markers))
+            for item in sorted(markers, key=lambda item: item.start):
+                self._add_occurrence(parsed, document, body, item, bounds)
             self._inline_dois(document, body, parsed, bounds)
             parsed.occurrences.sort(key=lambda claim: claim.location.char_start)
         if not parsed.citations:
@@ -275,7 +284,7 @@ class DocumentParser:
         if heading:
             body = body[:heading.start()] + _mask(body[heading.start():section_end]) + body[section_end:]
             if not entries:
-                parsed.diagnostics.append(ParseDiagnostic(code="UNSUPPORTED_REFERENCE_STYLE", message="发现参考文献标题但未识别编号条目；作者年份制等格式尚未支持。", location=document.location(*heading.span())))
+                parsed.diagnostics.append(ParseDiagnostic(code="UNSUPPORTED_REFERENCE_STYLE", message="发现参考文献标题但未识别编号书目。请为待确认的正文引用补充或核对编号条目。", location=document.location(*heading.span())))
         return body
 
     def _latex_references(self, document, body, parsed):
@@ -317,12 +326,26 @@ class DocumentParser:
         return body
 
     @staticmethod
-    def _add_occurrence(parsed, document, body, start, end, citation_id, bounds):
-        marker = document.text[start:end]
-        if not any(citation.id == citation_id for citation in parsed.citations):
-            parsed.citations.append(Citation(id=citation_id, raw_text=marker, parse_status="MISSING"))
-            parsed.diagnostics.append(ParseDiagnostic(code="UNRESOLVED_CITATION", message=f"正文标记 {marker} 没有对应参考文献条目。", location=document.location(start, end)))
+    def _add_occurrence(parsed, document, body, item, bounds):
+        marker = document.text[item.start:item.end]
+        location = document.location(item.start, item.end)
+        confirmation = item.confirmation
+        citation = next((ref for ref in parsed.citations if ref.id == item.citation_id), None)
+        if citation is None:
+            citation = Citation(id=item.citation_id, raw_text=marker, parse_status="MISSING")
+            parsed.citations.append(citation)
+            if confirmation:
+                issue = {"AMBIGUOUS": "匹配到多个或有歧义的书目条目", "NO_MATCH": "未能匹配到书目条目",
+                         "UNPARSED": "的署名或年份写法需要核对"}[confirmation.reason]
+                parsed.diagnostics.append(ParseDiagnostic(code="AUTHOR_YEAR_" + confirmation.reason,
+                    message=f"作者年份引用 {marker} {issue}，待确认。", location=location))
+            else:
+                parsed.diagnostics.append(ParseDiagnostic(code="UNRESOLVED_CITATION", message=f"正文标记 {marker} 没有对应参考文献条目。", location=location))
+        if confirmation is None and citation.parse_status != "PARSED":
+            confirmation = (CitationConfirmation(reason="AMBIGUOUS", candidate_citation_ids=[citation.id])
+                            if citation.parse_status == "AMBIGUOUS" else CitationConfirmation(reason="NO_MATCH"))
         boundaries, attached = bounds
+        start, end = item.group_span
         if start in attached:
             left = boundaries[bisect_left(boundaries, attached[start]) - 1]
             right = end
@@ -333,10 +356,10 @@ class DocumentParser:
         left += len(fragment) - len(fragment.lstrip())
         right -= len(fragment) - len(fragment.rstrip())
         sentence = document.text[left:right].strip()
-        parsed.occurrences.append(ContextClaim(citation_id=citation_id,
+        parsed.occurrences.append(ContextClaim(citation_id=item.citation_id, citation_confirmation=confirmation,
             occurrence_id=f"occ_{len(parsed.occurrences) + 1}", marker=marker,
             claim_sentence=sentence, surrounding_context=sentence,
-            location=document.location(start, end)))
+            location=location))
 
     def _inline_dois(self, document, body, parsed, bounds):
         for match in DOI_REGEX.finditer(body):
@@ -352,4 +375,5 @@ class DocumentParser:
                 citation = Citation(id=f"cit_doi_{number}", raw_text=doi, doi=doi,
                                     location=document.location(match.start(), match.start() + len(doi)))
                 parsed.citations.append(citation)
-            self._add_occurrence(parsed, document, body, match.start(), match.start() + len(doi), citation.id, bounds)
+            span = (match.start(), match.start() + len(doi))
+            self._add_occurrence(parsed, document, body, BodyMarker(*span, citation.id, span), bounds)

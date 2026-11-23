@@ -2,7 +2,7 @@
 
 English | [中文](README_CN.md)
 
-Give your MCP client a Word or Markdown draft with numbered citations and a folder of reference papers. Academic Guardrail ties each citation to its paper, checks the client's quotes against the source text and puts the judgments, source locations and unresolved citations in one HTML report. A Python CLI also provides metadata, retraction and rule-based checks.
+Give your MCP client a Word or Markdown draft with a numbered bibliography and a folder of reference papers. The draft can cite an entry as `[2]` or by author and year, such as `(Chen et al., 2020)`. Academic Guardrail checks the client's quotes against the source text and puts judgments, source locations and citations that need the author's confirmation in one HTML report. A Python CLI also provides metadata, retraction and rule-based checks.
 
 ## Check a citation against the paper
 
@@ -20,7 +20,7 @@ python -m scripts.validate_manuscript_review --output scratch/manuscript_demo
 
 Open `scratch/manuscript_demo/md/report.html` or `scratch/manuscript_demo/docx/report.html`. To review your own draft, give the client the paths to the draft, your references folder and a new HTML file. For example:
 
-> Review every numbered citation in draft.docx against the papers in references/. Use the full text. Save each judgment with the exact quote and its location. Include missing sources and retractions. Export everything to draft_review.html.
+> Review each citation in draft.docx against the papers in references/. Use the full text. Save each judgment with the exact quote and its location. Flag unmatched citations, missing sources and retractions. Export everything to draft_review.html.
 
 The [90-case offline retrieval regression](docs/manuscript_retrieval_results.md) reports recovered evidence, previously available evidence that dropped out and the amount of text returned.
 
@@ -103,7 +103,7 @@ Use the `review_claim_workflow` prompt or ask the client to prepare evidence, re
 
 For a local paper the client can record a missing fact, search that paper once, then reconsider the claim with both sets of evidence. The HTML shows the query, quotes, locations and file status. See the [local follow-up guide](docs/local_followup_guide.md).
 
-Client conclusions are `SUPPORTED`, `CONTRADICTED`, `NOT_ENOUGH_EVIDENCE` or `UNCERTAIN`. `EVIDENCE_LINKS_VALID` describes the quote and ID checks. In manuscript mode the report shows each saved conclusion alongside the source text and the original draft location.
+Client conclusions are `SUPPORTED`, `CONTRADICTED`, `NOT_ENOUGH_EVIDENCE` or `UNCERTAIN`. `EVIDENCE_LINKS_VALID` describes the quote and ID checks. Each time you export a manuscript report, the server checks the draft and source files against their saved snapshots. Replacing a paper moves its saved judgments into history. Editing the draft moves all of that draft's saved judgments into history. The original quotes and locations remain available there. Prepare the revised files to review them again.
 
 ## Read and test
 

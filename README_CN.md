@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-把使用编号引用的 Word 或 Markdown 初稿和参考文献目录交给已有的 MCP 客户端。Academic Guardrail 将稿件里每一处引用对应到文献，逐字核对客户端给出的引文，并把判断、原文位置和未解决的引用汇入同一份 HTML 报告。Python 命令行也可用于核验文献元数据、查询撤稿和运行规则检查。
+把带编号参考文献表的 Word 或 Markdown 初稿和参考论文目录交给已有的 MCP 客户端。正文可以混用 `[2]` 和 `(Chen et al., 2020)`。Academic Guardrail 逐字核对客户端给出的引文，把判断、原文位置和需要作者确认的引用汇入同一份 HTML 报告。Python 命令行也可用于核验文献元数据、查询撤稿和运行规则检查。
 
 ## 一个引用写错了，怎样找到原文？
 
@@ -20,7 +20,7 @@ python -m scripts.validate_manuscript_review --output scratch/manuscript_demo
 
 打开 `scratch/manuscript_demo/md/report.html` 或 `scratch/manuscript_demo/docx/report.html`。换成自己的稿件时，把初稿、参考文献目录和一个新的 HTML 输出路径告诉客户端，例如：
 
-> 用 Academic Guardrail 审查 draft.docx 里每一处编号引用，逐篇读取 references 里的论文全文。把每处判断、逐字引文和原文位置放在一起，保留缺原文和已撤稿的条目，导出到 draft_review.html。
+> 用 Academic Guardrail 审查 draft.docx 里每一处引用，逐篇读取 references 里的论文全文。把每处判断、逐字引文和原文位置放在一起，标出书目匹配不上的引用、缺少的原文和已撤稿的条目，导出到 draft_review.html。
 
 [90 条样本离线回归](docs/manuscript_retrieval_results.md) 列出了哪些证据被找回、哪些旧证据丢失，以及每种方法需要返回多少原文。
 
@@ -116,7 +116,7 @@ MCP 客户端可以启动源码安装后生成的命令：
 
 对于本地论文，现在可以继续完成“说明具体缺口 → 在同一原文件中补查一次 → 结合新旧证据再判断 → 展示前后结果”。报告保留原判断、检索词、逐字引文、位置和文件状态；来源变化会阻止保存新判断，仍未解决的缺口会明确显示。三个新工具只处理本地文件，不调用模型 API。可运行示例和阅读顺序见[本地补查导读](docs/local_followup_guide.md)。
 
-客户端给出 `SUPPORTED`、`CONTRADICTED`、`NOT_ENOUGH_EVIDENCE` 或 `UNCERTAIN`。`EVIDENCE_LINKS_VALID` 表示引文和编号通过了校验。整稿报告将保存的语义判断、原文引文和稿件位置放在同一条引用下。
+客户端给出 `SUPPORTED`、`CONTRADICTED`、`NOT_ENOUGH_EVIDENCE` 或 `UNCERTAIN`。`EVIDENCE_LINKS_VALID` 表示引文和编号通过了校验。每次导出整稿报告时，服务端都会将稿件和参考论文与保存的快照核对。更换一篇论文后，该论文对应的旧判断移入历史。改动稿件后，旧稿上的全部判断移入历史。旧引文和当时的坐标仍可查看。用修改后的文件重新准备审查，即可为新版保存判断。
 
 ## 学习与验证
 

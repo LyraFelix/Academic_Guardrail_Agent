@@ -8,6 +8,7 @@ from academic_guardrail.core.local_evidence import snapshot_for_record
 from academic_guardrail.core.local_review import save_initial_packet
 from academic_guardrail.core.models import VerificationStatus
 from academic_guardrail.core.ref_store import LocalRefStore
+from academic_guardrail.core.result_formatter import format_citation_confirmation
 from academic_guardrail.core.review_instructions import REVIEW_INSTRUCTIONS
 from academic_guardrail.core.review_store import ReviewStore, content_digest
 from academic_guardrail.core.service import AuditService
@@ -18,9 +19,11 @@ starting at offset 0. Follow next_offset until null and check the packet_sha256 
 Use record_claim_review with that packet_id, digest and your ClientJudgment. Keep repeated citations
 separate. If an initial judgment needs more evidence from this same paper, record a specific
 missing_evidence gap, call follow_up_local_claim once, read the extended packet and record it.
-Preserve BLOCKED rows and parsing diagnostics. Finally call generate_manuscript_review_report
+Keep NEEDS_CONFIRMATION rows for the author to resolve against the bibliography; do not infer a
+paper or submit a judgment for them. Preserve BLOCKED rows and parsing diagnostics.
+Finally call generate_manuscript_review_report
 with manuscript_id and the requested new .html output_path. It finds all saved reviews for this
-manuscript, includes pending and blocked rows, and shows competing reviews when present."""
+manuscript. Report current results and historical judgments separately."""
 
 
 def _blocked_reason(reference):
@@ -67,7 +70,12 @@ async def prepare_manuscript(file_path: str, refs_dir: str, initial_scope: str, 
                "retraction_status": reference.retraction_status.value, "state": "BLOCKED",
                "reason": _blocked_reason(reference), "source_path": None,
                "packet_id": None, "packet_sha256": None, "total_evidence": 0}
-        if paper is not None and reference.status == VerificationStatus.VALID:
+        if claim.citation_confirmation:
+            marker = claim.marker or reference.citation.raw_text
+            row.update(state="NEEDS_CONFIRMATION",
+                       reason=format_citation_confirmation(marker, claim.citation_confirmation),
+                       citation_confirmation=claim.citation_confirmation.model_dump(mode="json"))
+        elif paper is not None and reference.status == VerificationStatus.VALID:
             row["source_path"] = paper.filepath
             try:
                 if paper.filepath not in sources:

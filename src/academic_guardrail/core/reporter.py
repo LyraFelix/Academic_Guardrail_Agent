@@ -255,7 +255,9 @@ class ReportGenerator:
             from academic_guardrail.core.followup_report import CONCLUSION_LABELS, EXTRA_CSS
             review_styles = EXTRA_CSS
             risk_label = "规则风险筛选"
-            labels = {**CONCLUSION_LABELS, "PENDING": "待判断", "BLOCKED": "来源受阻",
+            labels = {**{key: f"当前 · {label}" for key, label in CONCLUSION_LABELS.items()},
+                      "HISTORICAL": "历史判断 · 待重审", "NEEDS_CONFIRMATION": "待确认引用",
+                      "PENDING": "待判断", "BLOCKED": "来源受阻",
                       "MULTIPLE_REVIEWS": "多条独立判断", "METADATA": "仅参考条目"}
             choices = "".join(f'<option value="{key}">{_escape(label)}</option>' for key, label in labels.items())
             outcome_filter = ('<label for="review-filter">客户端审查 <select id="review-filter">'
@@ -271,7 +273,7 @@ class ReportGenerator:
         rule_summary = (f'<p class="scope">{SCOPE}</p><section class="summary" aria-label="核查计数">{summary}</section>'
                         f'<p class="muted">{_escape(format_counts(report))}</p>')
         if occurrence_html is not None:
-            rule_summary = "<details><summary>文献元数据与规则计数</summary>" + rule_summary + "</details>"
+            rule_summary = "<details><summary>准备稿件时的文献元数据与规则计数</summary>" + rule_summary + "</details>"
         return f'''<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

@@ -57,6 +57,7 @@ jobs:
         python scripts/validate_client_review.py --output-dir scratch/client_review
         python -m scripts.validate_local_followup --output scratch/local_followup
         python -m scripts.validate_manuscript_review --output scratch/manuscript_demo
+        python -m scripts.validate_manuscript_revisions --output scratch/manuscript_revisions
 
     - name: Save environment, test results and workflow evidence
       if: always()

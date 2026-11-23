@@ -88,6 +88,12 @@ class Citation(BaseModel):
     parse_status: Literal["PARSED", "MISSING", "AMBIGUOUS"] = "PARSED"
 
 
+class CitationConfirmation(BaseModel):
+    """Why a body marker still needs the author's choice of bibliography entry."""
+    reason: Literal["NO_MATCH", "AMBIGUOUS", "UNPARSED"]
+    candidate_citation_ids: List[str] = Field(default_factory=list)
+
+
 class ContextClaim(BaseModel):
     citation_id: str                      # 关联的 Citation ID
     claim_sentence: str                   # 包含引用的正文断言句
@@ -95,6 +101,7 @@ class ContextClaim(BaseModel):
     occurrence_id: Optional[str] = None
     marker: Optional[str] = None
     location: Optional[SourceLocation] = None
+    citation_confirmation: Optional[CitationConfirmation] = None
 
 
 class ParsedDocument(BaseModel):

@@ -76,3 +76,27 @@ async def test_new_diagnostics_are_html_escaped(tmp_path):
     assert "<script>alert(1)</script>" not in rendered
     assert "DUPLICATE_REFERENCE_KEY" in rendered
     assert "&lt;script&gt;" in rendered
+
+
+@pytest.mark.asyncio
+async def test_unmatched_author_year_visible_in_static_and_client_review(tmp_path):
+    from academic_guardrail import mcp_server
+
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    draft = tmp_path / "draft.md"
+    draft.write_text("The first study used cropping [1].\n\nA second study tested rotation (Rivera, 2022).\n\n"
+                     "## References\n[1] Chen T. Image Augmentation[J]. 2020.\n", encoding="utf-8")
+    static_path = tmp_path / "static.html"
+    summary = await mcp_server.audit_document_claims(str(draft), str(refs), output_html_path=str(static_path), offline=True)
+    assert "待确认" in summary and "待确认" in static_path.read_text(encoding="utf-8")
+
+    queue = await mcp_server.prepare_manuscript_review(str(draft), str(refs))
+    assert queue["total_references"] == 1 and queue["total_occurrences"] == 2
+    identified, unbound = queue["occurrences"]
+    assert identified["state"] == "BLOCKED"  # Known bibliography entry, missing local file.
+    assert unbound["state"] == "NEEDS_CONFIRMATION" and unbound["packet_id"] is None
+    assert unbound["citation_confirmation"] == {"reason": "NO_MATCH", "candidate_citation_ids": []}
+    assert "Rivera" in unbound["reason"] and "待确认" in unbound["reason"]
+    position = unbound["location"]
+    assert draft.read_text(encoding="utf-8")[position["char_start"]:position["char_end"]] == unbound["marker"]

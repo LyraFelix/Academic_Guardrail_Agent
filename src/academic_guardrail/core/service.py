@@ -13,6 +13,7 @@ from academic_guardrail.core.parser import DocumentParser
 from academic_guardrail.core.ref_resolver import ReferenceResolver
 from academic_guardrail.core.ref_store import LocalRefStore
 from academic_guardrail.core.reference_decision import decide_reference
+from academic_guardrail.core.result_formatter import format_citation_confirmation
 from academic_guardrail.providers.chinese_academic import ChineseAcademicProvider
 from academic_guardrail.providers.claim_eval import ClaimEvaluator
 from academic_guardrail.providers.retraction_db import OfflineRetractionDB
@@ -191,6 +192,10 @@ class AuditService:
                              claim: Optional[ContextClaim]) -> VerificationResult:
         result = prepared.result.model_copy(deep=True)
         result.claim = claim
+        if claim and claim.citation_confirmation:
+            result.message = format_citation_confirmation(
+                claim.marker or result.citation.raw_text, claim.citation_confirmation)
+            return result
         if not claim or not claim.claim_sentence.strip() or result.status != VerificationStatus.VALID:
             return result
         result.verification_scope = "TEXT_RETRIEVAL"

@@ -72,12 +72,13 @@ async def test_default_full_text_queue_and_mixed_report(draft, tmp_path, monkeyp
     one, two, missing, retracted, no_file = queue["occurrences"]
     assert one["claim"] == two["claim"] and one["location"] != two["location"] and one["packet_id"] != two["packet_id"]
     assert retracted["state"] == "BLOCKED" and retracted["retraction_status"] == "CONFIRMED"
-    assert "MISSING" in missing["reason"] and "OFFLINE_NO_MATCH" in no_file["reason"]
+    assert missing["state"] == "NEEDS_CONFIRMATION" and missing["citation_confirmation"]["reason"] == "NO_MATCH"
+    assert "OFFLINE_NO_MATCH" in no_file["reason"]
     assert retracted["packet_id"] is None and missing["packet_id"] is None
     saved = await save_row(one, rationale="Fixture <script>client()</script>.")
     result = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(output))
-    assert (result["reviewed_count"], result["pending_count"], result["blocked_count"]) == (1, 1, 3)
-    assert [row["state"] for row in result["occurrences"]] == ["REVIEWED", "PENDING", "BLOCKED", "BLOCKED", "BLOCKED"]
+    assert (result["reviewed_count"], result["pending_count"], result["blocked_count"], result["needs_confirmation_count"]) == (1, 1, 2, 1)
+    assert [row["state"] for row in result["occurrences"]] == ["REVIEWED", "PENDING", "NEEDS_CONFIRMATION", "BLOCKED", "BLOCKED"]
     assert result["occurrences"][0]["review_id"] == saved["review_id"]
     html = output.read_text(encoding="utf-8")
     quote = saved["quotes"][0]
@@ -151,9 +152,99 @@ async def test_changed_files_keep_history_and_block_new_judgments(draft, tmp_pat
     with pytest.raises(ToolError, match="CHANGED"):
         await save_row(two)
     report = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(tmp_path / "historical.html"))
-    assert report["occurrences"][0]["state"] == "REVIEWED" and report["occurrences"][1]["state"] == "BLOCKED"
-    assert (report["manuscript_status"] if changed == "manuscript" else report["occurrences"][0]["source_status"]) == "CHANGED"
-    assert saved["quotes"][0]["quote"] in (tmp_path / "historical.html").read_text(encoding="utf-8")
+    history, pending = report["occurrences"][:2]
+    assert history["state"] == "HISTORICAL" and pending["state"] == "BLOCKED"
+    assert history["review_id"] is None and history["conclusion"] is None
+    assert history["historical_review_id"] == saved["review_id"] and history["historical_conclusion"] == "SUPPORTED"
+    assert (report["manuscript_status"] if changed == "manuscript" else history["source_status"]) == "CHANGED"
+    assert (report["historical_count"], report["reviewed_count"], report["current_conclusion_counts"]["SUPPORTED"]) == (1, 0, 0)
+    html = (tmp_path / "historical.html").read_text(encoding="utf-8")
+    assert "data-review-outcome='HISTORICAL'" in html and "data-review-outcome='SUPPORTED'" not in html
+    assert 'value="HISTORICAL"' in html and saved["quotes"][0]["quote"] in html
+
+
+@pytest.mark.asyncio
+async def test_replacing_one_pdf_retains_other_papers_current_judgments(draft, tmp_path, make_text_pdf):
+    document, refs, _ = draft
+    second_paper = PAPER.replace("Local Follow-up Study", "Other Study").replace("local-study", "other-study")
+    pdf = make_text_pdf(refs / "other.pdf", [second_paper])
+    document.write_text("First claim [1].\n\nSecond claim [2].\n\nReferences\n"
+                        "[1] Jane Doe. Local Follow-up Study[J]. 2024. doi: 10.1234/local-study\n"
+                        "[2] Jane Doe. Other Study[J]. 2024. doi: 10.1234/other-study\n", encoding="utf-8")
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs))
+    first, second = queue["occurrences"]
+    await save_row(first)
+    old = await save_row(second, conclusion="CONTRADICTED")
+    make_text_pdf(pdf, [second_paper.replace("25%", "40%")])
+    report = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(tmp_path / "changed_pdf.html"))
+    current, historical = report["occurrences"]
+    assert (current["state"], current["conclusion"], current["source_status"]) == ("REVIEWED", "SUPPORTED", "CURRENT")
+    assert (historical["state"], historical["conclusion"], historical["source_status"]) == ("HISTORICAL", None, "CHANGED")
+    assert historical["historical_review_id"] == old["review_id"] and historical["historical_conclusion"] == "CONTRADICTED"
+    assert report["reviewed_count"] == report["historical_count"] == 1
+    assert report["current_conclusion_counts"] == {"SUPPORTED": 1, "CONTRADICTED": 0, "NOT_ENOUGH_EVIDENCE": 0, "UNCERTAIN": 0}
+
+
+@pytest.mark.asyncio
+async def test_changed_source_keeps_all_independent_and_followup_records_historical(draft, tmp_path):
+    document, refs, source = draft
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs), "abstract")
+    row = queue["occurrences"][0]
+    before = await save_row(row, conclusion="NOT_ENOUGH_EVIDENCE", missing_evidence=[{
+        "kind": "RESULT", "claim_part": "mortality", "question": "What result was reported?", "search_terms": ["mortality"]}])
+    child = await mcp.follow_up_local_claim(before["review_id"], before["review_sha256"])
+    after = await save_row(child)
+    alternative = await save_row(row, conclusion="UNCERTAIN")
+    source.unlink()
+    for select in (False, True):
+        selection = {row["occurrence_id"]: after["review_id"]} if select else None
+        report = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(tmp_path / f"missing_{select}.html"), selection)
+        historical = report["occurrences"][0]
+        assert historical["state"] == "HISTORICAL" and historical["source_status"] == "MISSING"
+        assert historical["conclusion"] is None and historical["review_id"] is None
+        assert historical["followup"]["status"] == "HISTORICAL"
+        assert historical["historical_review_id"] == (after["review_id"] if select else None)
+        assert set(historical["review_ids"]) == {before["review_id"], after["review_id"], alternative["review_id"]}
+        assert (report["reviewed_count"], report["historical_count"], report["multiple_review_count"]) == (0, 1, 0)
+        assert report["pending_followup_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_legacy_bibliography_failures_are_distinct_from_missing_source(draft, tmp_path):
+    document, refs, _ = draft
+    document.write_text("A missing entry [7].\n\nA duplicate key [1].\n\nA missing paper [2].\n\n"
+                        "## References\n[1] Doe. First Study[J]. 2023. doi: 10.1234/first\n"
+                        "[1] Lee. Second Study[J]. 2024. doi: 10.1234/second\n"
+                        "[2] Li. Absent Paper[J]. 2022. doi: 10.1234/absent\n", encoding="utf-8")
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs))
+    manuscript_id = queue["manuscript_id"]
+    snapshot = ReviewStore().load_manuscript(manuscript_id)
+    # The previous release saved parse_status in the report but used BLOCKED for all three rows.
+    for result in snapshot["report"]["results"]:
+        result["claim"].pop("citation_confirmation", None)
+        row = snapshot["packets"][result["claim"]["occurrence_id"]]
+        row.pop("citation_confirmation", None)
+        row["state"] = "BLOCKED"
+        status = result["citation"]["parse_status"]
+        if status != "PARSED":
+            row["reason"] = f"{status} bibliography entry. {result['message']}"
+    old_store = ReviewStore(tmp_path / "legacy")
+    old_store.save_manuscript(snapshot)
+    archived = next(old_store.directory.glob("*.manuscript.json"))
+    before = archived.read_bytes()
+
+    output = tmp_path / "legacy.html"
+    report = save_manuscript_report(old_store, manuscript_id, str(output))
+    missing, duplicate, no_file = report["occurrences"]
+    assert missing["state"] == duplicate["state"] == "NEEDS_CONFIRMATION"
+    assert missing["citation_confirmation"] == {"reason": "NO_MATCH", "candidate_citation_ids": []}
+    assert duplicate["citation_confirmation"] == {"reason": "AMBIGUOUS", "candidate_citation_ids": ["cit_1"]}
+    assert no_file["state"] == "BLOCKED" and "OFFLINE_NO_MATCH" in no_file["reason"]
+    assert (report["needs_confirmation_count"], report["blocked_count"], report["reviewed_count"]) == (2, 1, 0)
+    html = output.read_text(encoding="utf-8")
+    assert html.count("data-review-outcome='NEEDS_CONFIRMATION'") == 2
+    assert html.count("data-review-outcome='BLOCKED'") == 1
+    assert archived.read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -190,7 +281,8 @@ async def test_ambiguous_and_unreadable_sources_remain_visible(draft, tmp_path):
     assert all(row["state"] == "BLOCKED" and row["packet_id"] is None and "AMBIGUOUS" in row["reason"] for row in repeated)
     assert "LOCAL_FILE_UNREADABLE" in [item["code"] for item in queue["parse_diagnostics"]]
     result = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(tmp_path / "blocked.html"))
-    assert result["blocked_count"] == result["total_occurrences"]
+    assert result["needs_confirmation_count"] == 1
+    assert result["blocked_count"] + result["needs_confirmation_count"] == result["total_occurrences"]
     assert "LOCAL_FILE_UNREADABLE" in Path(result["output_path"]).read_text(encoding="utf-8")
 
 
