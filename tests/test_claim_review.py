@@ -259,8 +259,11 @@ async def test_mcp_local_reference_keeps_identity_and_source(tmp_path):
     from academic_guardrail.mcp_server import prepare_claim_review
     ref_dir = tmp_path / "references"
     ref_dir.mkdir()
-    (ref_dir / "study.txt").write_text("Title: Synthetic Treatment Study\nYear: 2024\nAbstract: Treatment reduces mortality.\n", encoding="utf-8")
-    result = await prepare_claim_review("Treatment reduces mortality.", citation_str_or_doi="Synthetic Treatment Study",
+    (ref_dir / "study.txt").write_text("Title: Synthetic Treatment Study since 2017\nYear: 2024\nAbstract: Treatment reduces mortality.\n", encoding="utf-8")
+    from academic_guardrail.core.ref_store import LocalRefStore
+    paper, = LocalRefStore(str(ref_dir)).records
+    assert (paper.title, paper.year, paper.authors) == ("Synthetic Treatment Study since 2017", 2024, [])
+    result = await prepare_claim_review("Treatment reduces mortality.", citation_str_or_doi="Synthetic Treatment Study since 2017",
                                        refs_dir=str(ref_dir), offline=True)
     assert result["reference_status"] == "VALID"
     assert result["evidence"]

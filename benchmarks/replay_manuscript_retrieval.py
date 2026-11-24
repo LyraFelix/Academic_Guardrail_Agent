@@ -14,6 +14,7 @@ from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
+import re
 from statistics import median
 from tempfile import TemporaryDirectory
 
@@ -21,10 +22,11 @@ from academic_guardrail.core.claim_checks.text import sentence_units
 from academic_guardrail.core import local_evidence
 from academic_guardrail.core.local_review import _already_covered, _evidence_key
 from academic_guardrail.core.models import EvidencePassage, PaperRecord
-from academic_guardrail.core.passages import locate_excerpt
+from academic_guardrail.core.passages import build_passages, locate_excerpt
 from academic_guardrail.core.ref_store import LocalRefStore
 from academic_guardrail.core.review_models import ReviewEvidence
 from academic_guardrail.core.review_store import content_digest
+from academic_guardrail.core.text_extraction import ExtractedText
 from benchmarks.provenance import verify_imported_core
 
 
@@ -81,6 +83,7 @@ class Paper:
     extracted: str
     mapping: dict
     identity: dict
+    original_passages: list[EvidencePassage]
 
     def span(self, start, end):
         """Map one exact nonempty source span to canonical lines and PDF pages."""
@@ -101,11 +104,32 @@ class Paper:
                         "pdf_page_end": bisect_right(pages, pdf_end - 1)}
         raise ValueError("Span crosses an unmapped canonical separator")
 
+    def corpus_row(self, passages, canonical):
+        rows = []
+        for index, passage in enumerate(passages):
+            start, end = passage.location.char_start, passage.location.char_end
+            require(self.record.fulltext[start:end] == passage.text, f"Passage differs from source: {canonical}:{index}")
+            rows.append({"index": index, **self.span(start, end), "text": passage.text})
+        return {**self.identity, "canonical_file": canonical, "passages": rows}
+
+
+def original_passages(document):
+    """The frozen 89aea1e parser cut every canonical study TXT at its first bibliography."""
+    # All 15 inputs use the archive's canonical front-matter template.
+    abstract = re.search(r"(?m)^Abstract\n", document.text)
+    require(abstract, "Frozen paper has no canonical Abstract heading")
+    references = re.search(r"(?im)^[ \t]*(?:#{1,6}\s*|\d+[.)]?\s+)?(?:references|bibliography|参考文献)[ \t]*(?:[:：]|$)",
+                           document.text)
+    if references is None:
+        references = re.search(r"(?im)^[ \t]*\[\d+\][ \t]+[^\n]*(?:\.\s+|10\.\d{4,9}/|\[[JMDCRNPS]\])", document.text)
+    end = references.start() if references else len(document.text)
+    return build_passages(document, abstract.end(), end)
+
 
 def read_papers(archive, freeze):
     manifest_path = "materials/canonical_manifest.json"
     archive.expected[manifest_path] = freeze["canonical_manifest_sha256"]
-    papers, corpus = {}, []
+    papers, corpus, original_corpus = {}, [], []
     for item in archive.json(manifest_path):
         paper_id = item["paper_id"]
         canonical = f"materials/refs/{paper_id}.txt"
@@ -129,16 +153,12 @@ def read_papers(archive, freeze):
             location.file_path = archived_path
         identity = {"paper_id": paper_id, "version": item["version"], "doi": item["doi"],
                     "canonical_sha256": archive.used[canonical], "pdf_sha256": archive.used[pdf]}
-        paper = papers[paper_id] = Paper(record, extracted_text, mapping, identity)
-        passages = []
-        for i, p in enumerate(record.passages):
-            span = paper.span(p.location.char_start, p.location.char_end)
-            require(record.fulltext[p.location.char_start:p.location.char_end] == p.text,
-                    f"Passage differs from source: {paper_id}:{i}")
-            passages.append({"index": i, **span, "text": p.text})
-        corpus.append({**identity, "canonical_file": canonical, "passages": passages})
+        original = original_passages(ExtractedText(archived_path, record.fulltext))
+        paper = papers[paper_id] = Paper(record, extracted_text, mapping, identity, original)
+        corpus.append(paper.corpus_row(record.passages, canonical))
+        original_corpus.append(paper.corpus_row(original, canonical))
     require(len(papers) == freeze["papers"] == 15, "Incomplete corpus")
-    return papers, corpus
+    return papers, corpus, original_corpus
 
 
 def merge_evidence(parent, passages):
@@ -206,11 +226,13 @@ def witnesses(case_id, gold, paper, audit, prior, detail, config):
 
 def mode_result(parent, paper, terms, mode, max_hits, cap, spans, groups, old_quotes):
     source = paper.record
+    passages = paper.original_passages if mode == "original" else source.passages
+    ranking = "original" if mode == "current_literal" else mode
     if terms:
-        selection = local_evidence.select_local_passages(source.passages, terms, mode=mode, max_hits=max_hits)
+        selection = local_evidence.select_local_passages(passages, terms, mode=ranking, max_hits=max_hits)
         ranked, hits, context = (list(selection.ranked_indices), list(selection.hit_indices),
                                   list(selection.context_indices))
-        selected = [source.passages[i] for i in context]
+        selected = [passages[i] for i in context]
         chars = sum(len(p.text) for p in selected)
         require(len(hits) <= max_hits and chars == selection.character_count <= cap and
                 set(hits) <= set(context) and context == sorted(set(context)),
@@ -220,14 +242,15 @@ def mode_result(parent, paper, terms, mode, max_hits, cap, spans, groups, old_qu
         ranked, hits, context, chars, units = [], [], [], 0, parent
     coverage = {key: span_covered(source.fulltext, units, span) for key, span in spans.items()}
     anchor = spans["anchor"]
-    anchor_passages = [i for i, p in enumerate(source.passages)
+    anchor_passages = [i for i, p in enumerate(passages)
                        if max(anchor["canonical_start"], p.location.char_start) <
                        min(anchor["canonical_end"], p.location.char_end)]
     old_quote_flags = [span_covered(source.fulltext, units, q) for q in old_quotes]
     old_alternatives = [g for g in groups if all(k.startswith("local:") for k in g)]
     alternative = any(all(coverage[k] for k in g) for g in old_alternatives)
     added = units[len(parent):]
-    return {"ranked_indices": ranked, "hit_indices": hits, "context_indices": context,
+    return {"corpus_file": "original_corpus.jsonl" if mode == "original" else "corpus.jsonl", "ranking": ranking,
+            "passage_count": len(passages), "ranked_indices": ranked, "hit_indices": hits, "context_indices": context,
             "anchor_passage_ranks": {i: ranked.index(i) + 1 if i in ranked else None for i in anchor_passages},
             "context_characters": chars, "added_unit_characters": sum(len(u.text) for u in added),
             "packet_unit_characters": sum(len(u.text) for u in units),
@@ -297,7 +320,7 @@ def replay_case(archive, paper, case, gold, audit, initial_row, final_row, histo
             if terms:
                 status = "ADDED" if added else "NO_NEW_EVIDENCE" if result["hit_indices"] else "NO_MATCH"
                 require(len(result["hit_indices"]) == context["matched_passages"] and
-                        len(paper.record.passages) == context["total_passages"] and
+                        result["passage_count"] == context["total_passages"] and
                         status == context["retrieval_status"] == case["retrieval_status"],
                         f"Original search count or status drift: {case_id}")
                 if detail:
@@ -459,7 +482,7 @@ def run(archive_path, output):
     require(config["character_cap"] == local_evidence.MAX_NEW_CHARACTERS, "Runtime character budget differs")
     archive = Archive(archive_path, config["archive_manifest_sha256"])
     freeze = archive.json("study_freeze_02.json")
-    papers, corpus = read_papers(archive, freeze)
+    papers, corpus, original_corpus = read_papers(archive, freeze)
     rows = load_cases(archive, papers, freeze, config)
     summary = summarize(rows, config)
     require(runtime == runtime_hashes() and CONFIG.read_bytes() == config_bytes and
@@ -468,6 +491,9 @@ def run(archive_path, output):
     with TemporaryDirectory(dir=output.parent, prefix=".retrieval-") as temp:
         staged = Path(temp) / "complete"
         staged.mkdir()
+        write_rows(staged / "original_corpus.jsonl", original_corpus)
+        require(sha256((staged / "original_corpus.jsonl").read_bytes()).hexdigest() == config["original_corpus_sha256"],
+                "Historical corpus differs from the frozen replay")
         write_rows(staged / "corpus.jsonl", corpus)
         write_rows(staged / "cases.jsonl", rows)
         write_json(staged / "summary.json", summary)

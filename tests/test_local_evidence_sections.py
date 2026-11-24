@@ -41,9 +41,11 @@ def test_lettered_appendix_after_bibliography_requires_section_evidence(tmp_path
 def test_a_reference_to_an_appendix_cannot_start_an_appendix(tmp_path, make_text_pdf):
     make_text_pdf(tmp_path / "study.pdf", ["Study Text\nA. Ward\nAbstract\nResults.\nReferences\n"
                                          "Appendix A describes a catalog of other works.\n"
+                                         "Appendix B. Consistent with past results, the data favor option A\n"
                                          "A. Kim. Another Paper. 2013."])
     record = LocalRefStore(str(tmp_path)).records[0]
-    assert all("catalog" not in p.text and "Another Paper" not in p.text for p in record.passages)
+    assert all("catalog" not in p.text and "past results" not in p.text and "Another Paper" not in p.text
+               for p in record.passages)
 
 
 def test_printed_title_is_its_own_positioned_unit_only_in_full_text(tmp_path, make_text_pdf):

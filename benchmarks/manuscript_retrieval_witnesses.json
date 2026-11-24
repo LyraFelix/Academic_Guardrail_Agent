@@ -1,7 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "archive_manifest_sha256": "2d697d9d412c11eb9ad972905957b3b8199cacfb0d7115fd70ecdefd81eda758",
-  "modes": ["original", "normalized", "ranked", "structural"],
+  "original_corpus_sha256": "413736d125fc2697291f04e3480f6281e8015feba9610cfd91f7400872ac49fc",
+  "modes": ["original", "current_literal", "normalized", "ranked", "structural"],
   "max_hits": 3,
   "character_cap": 18000,
   "primary_loss_groups": {

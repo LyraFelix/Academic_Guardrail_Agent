@@ -13,7 +13,7 @@ BIBLIOGRAPHY = re.compile(
 NUMBERED_ENTRY = re.compile(r"(?im)^[ \t]*\[\d+\][ \t]+[^\n]*(?:\.\s+|10\.\d{4,9}/|\[[JMDCRNPS]\])")
 APPENDIX = re.compile(
     r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:(?i:appendix|appendices)(?:[ \t]+(?:[A-Z]|\d+))?|附录[ \t]*[A-Z\d]?)"
-    r"(?:[ \t]*[.:：–—-][ \t]+[A-Z\u3400-\u9fff][^.!?;\n]{0,100})?[ \t]*$")
+    r"(?:[ \t]*(?P<separator>[.:：–—-])[ \t]+(?P<title>[A-Z\u3400-\u9fff][^.!?;\n]{0,100}))?[ \t]*$")
 LETTERED_SECTION = re.compile(r"(?m)^([AB])\.[ \t]+([^\n]{3,100})$")
 
 
@@ -39,7 +39,10 @@ def appendix_range(document: ExtractedText, bibliography: re.Match | None) -> tu
     if bibliography is None:
         return None
     text = document.text
-    named = APPENDIX.search(text, bibliography.end())
+    # In wrapped prose "Appendix B. Consistent with prior results, ..." the period
+    # ends the preceding sentence. Accept a dot only before a printed section title.
+    named = next((match for match in APPENDIX.finditer(text, bibliography.end())
+                  if match["separator"] != "." or is_title_line(match["title"])), None)
     start = named.start() if named else None
     if document.page_starts:
         # Some PDFs print only "A. <title>" and "B. <title>". An initial in a reference

@@ -29,6 +29,7 @@ ABSTRACT_SECTION_END = re.compile(
 def _text_identity(body, lines, first_break, abstract_marker, section):
     """Read plain-text and Word front matter when no printed PDF layout is available."""
     title = lines[0].group().strip().lstrip("# ")
+    title = re.sub(r"^(?:title|题名|标题)\s*[:：]\s*", "", title, flags=re.I)
 
     header_end = min([1500, len(body), *([first_break.start()] if first_break else []), *([abstract_marker.start()] if abstract_marker else []),
                       *([section.start()] if section else [])])
@@ -40,12 +41,14 @@ def _text_identity(body, lines, first_break, abstract_marker, section):
     # A labeled DOI can follow a blank line within front matter. Restrict
     # this extension to identifier lines, not prose that cites another DOI.
     dois = frontmatter_dois(body[:doi_region_end].splitlines(), {lines[0].group().strip()})
-    year_match = re.search(r"\b(19\d{2}|20\d{2})\b", header)
+    # A study period in the title need not be the publication year.
+    year_match = re.search(r"\b(19\d{2}|20\d{2})\b", header[lines[0].end():])
     year = int(year_match.group()) if year_match else None
     authors = []
     if len(lines) > 1 and lines[1].start() < header_end:
         author_line = lines[1].group().strip()
-        if len(author_line) < 150 and not re.search(r"abstract|摘要|doi|university|大学|^\d{4}$", author_line, re.I):
+        author_line = re.sub(r"^(?:authors?|作者)\s*[:：]\s*", "", author_line, flags=re.I)
+        if len(author_line) < 150 and not re.search(r"abstract|摘要|doi|university|大学|^(?:year|年份)\s*[:：]|^\d{4}$", author_line, re.I):
             authors = [value.strip() for value in re.split(r"[,;，；]", author_line) if value.strip()]
     return title, authors, year, dois
 
