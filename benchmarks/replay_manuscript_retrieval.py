@@ -11,7 +11,6 @@ from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
 from hashlib import sha256
-from importlib.util import find_spec
 from io import StringIO
 import json
 from pathlib import Path
@@ -26,6 +25,7 @@ from academic_guardrail.core.passages import locate_excerpt
 from academic_guardrail.core.ref_store import LocalRefStore
 from academic_guardrail.core.review_models import ReviewEvidence
 from academic_guardrail.core.review_store import content_digest
+from benchmarks.provenance import verify_imported_core
 
 
 CONFIG = Path(__file__).with_name("manuscript_retrieval_witnesses.json")
@@ -436,15 +436,14 @@ def write_rows(path, values):
 
 
 def runtime_hashes():
-    """Bind the source reader, including its lazy Word list/heading helper, without loading it."""
-    modules = ("claim_checks.text", "docx_numbering", "local_evidence", "local_review", "models", "passage_ranking",
-               "passage_structure", "passages", "ref_store", "review_models", "review_store",
-               "search_view", "text_extraction")
+    """Hash the installed sources without importing optional readers. Keep historical core keys."""
+    package = Path(verify_imported_core()["path"])
     hashes = {}
-    for name in modules:
-        spec = find_spec(f"academic_guardrail.core.{name}")
-        require(spec is not None and spec.origin is not None, f"Missing replay source module: {name}")
-        hashes[name] = sha256(Path(spec.origin).read_bytes()).hexdigest()
+    for path in sorted(package.rglob("*.py")):
+        name = ".".join(path.relative_to(package).with_suffix("").parts)
+        if name.startswith("core.") and name != "core.__init__":
+            name = name.removeprefix("core.")
+        hashes[name] = sha256(path.read_bytes()).hexdigest()
     return hashes
 
 

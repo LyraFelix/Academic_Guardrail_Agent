@@ -1,6 +1,6 @@
 # 用一份初稿和参考目录生成整稿报告
 
-准备一份含编号参考文献表的 Markdown 或 Word 初稿，将能取得的参考论文放进一个目录。正文可以混用编号和常见作者年份引用。客户端逐处判断，Academic Guardrail 核对引文和来源位置。作者可以在同一份 HTML 里看到哪些句子需要改，哪些引用还要确认书目，哪些旧判断需要重新审查。
+准备一份含编号参考文献表的 Markdown、Word 或文本层 PDF 初稿，将能取得的参考论文放进一个目录。正文可以混用编号和常见作者年份引用。客户端逐处判断，Academic Guardrail 核对引文和来源位置。作者可以在同一份 HTML 里看到哪些句子需要改，哪些引用还要确认书目，哪些旧判断需要重新审查。
 
 ## 先看完整例子
 
@@ -29,13 +29,17 @@ python -m scripts.validate_manuscript_review --simclr-pdf path/to/simclr.pdf --o
 
 ## 换上自己的初稿
 
+如果初稿是带文本层的 PDF，可直接提交原文件。把参考论文单独放在一个目录，保留下载时的文件名即可。对 IEEE 风格的 `[8]–[10]`，报告为 8、9、10 各建一行，三行共用稿件中这段标记的位置。打开某行，先核对原稿页码和句子，再查该行绑定的论文、证据页码和逐字引文。双栏阅读顺序依赖 PDF 的文本层；扫描页和乱序文本需要对照原版版面。
+
+没有 DOI 时，先看 PDF 首页可辨认的题名与署名，再与书目匹配。若两篇论文仅有版本号、研究对象或标题关键词的差别，查看待确认的候选并补齐正确文献。单独的卷首期刊名、下载文件名或正文中提到的其他 DOI 都不足以确认身份。
+
 按 README 的 MCP 配置，在能访问稿件目录的客户端启动 `academic-guardrail-mcp`。选择 `review_manuscript_workflow`，传入 `file_path`、`refs_dir` 和新的 `output_path`。支持工具但没有提示菜单的客户端可直接使用这段请求：
 
 > 请用 Academic Guardrail 审查我这份 draft.docx，参考文献在 references。用 prepare_manuscript_review 建立整稿审查。按每处引用分别读完证据，提交带逐字引文的判断，保留缺文献、歧义及撤稿条目。最后用 generate_manuscript_review_report 输出 draft_review.html，告诉我哪些句子要改、哪些引用还缺原文。
 
 也可将已有 `audit_document_claims` 的 `client_review`、`offline` 均设为 `true`。返回的是同一种审查队列。普通 CLI 的 `audit` 命令仍可生成规则和元数据报告。模型由 MCP 客户端提供，离线参数控制服务端的检索。
 
-这里的“全文”指解析器提取到的论文正文。文后的参考文献、需要 OCR 的扫描页、复杂表格或附录可能缺失。若断言依赖的实验只见于附录，先查看证据包是否真的有相应段落，再给出判断。
+全文证据包收录可定位的正文。书目之后有明确边界的附录可以继续取证，附录自己的参考文献表再次截断。PDF 首页可定位的独立题名会标为 `LOCAL_TITLE`，可用来核对论文或方法名称；定量结果仍要查正文或附录。缺少标题的附录、扫描页和复杂表格需要核对原版版面。字体映射损坏时，解析提示会给出受影响的页码；遇到带替代符号的公式，请回到 PDF 检查原字。
 
 1. **固定稿件和来源。** `prepare_manuscript_review` 读取稿件字节，记录每处引用的 `occurrence_id`、句子和位置。假设书目中只有编号 [2] 符合 Chen 等人、2020 年，那么正文里的 [2] 和 (Chen et al., 2020) 都指向这篇论文，各自有独立的证据包。找不到书目、符合条件的书目有多条，或认得引用但无法可靠拆解署名时，该处标为“待确认引用”。如果书目已经确定，缺少本地原文则标为“来源受阻”。先查看队列里的 `parse_diagnostics`。目前这条工作流要求文末书目带编号，罕见引用格式仍可能漏识别。
 2. **阅读、判断和保存。** 初稿的引用清单一次返回，每处引用的证据单独分页。对每一行 `PENDING`，把该行的 `packet_id` 传给 `read_claim_evidence`，从第 0 项开始读到 `next_offset` 为空。用 `record_claim_review` 提交结论、理由和引文，`expected_packet_sha256` 必须与阅读时相同。确实读完的连续编号可写成 `"reviewed_evidence_ids": ["e1-e91"]`。引文和逐项判断仍使用一个具体编号，例如 `e45`。服务端会拒绝越界、重复或重叠。支持、反驳和证据不足都要求声明全包。只读了一部分时可以记录 `UNCERTAIN`，列出实际读过的编号。
@@ -78,6 +82,8 @@ python -m scripts.replay_review_coverage --runs ../audit_guardrail_20261118_terr
 
 | 想弄清的问题 | 从这里开始 |
 | --- | --- |
+| 一个连写的 IEEE 引用范围怎样变成多行？ | [ieee.py](../src/academic_guardrail/core/ieee.py) 识别书目与标题结构，[parser.py](../src/academic_guardrail/core/parser.py) 展开引用并保留原标记的位置。 |
+| 为什么这篇 PDF 会被选中，或者需要我确认？ | [pdf_identity.py](../src/academic_guardrail/core/pdf_identity.py) 提取首页信息，[ref_resolver.py](../src/academic_guardrail/core/ref_resolver.py) 检查候选身份，[ref_store.py](../src/academic_guardrail/core/ref_store.py) 选择原文件。 |
 | 为什么有的作者年份引用需要我确认？ | [author_year.py](../src/academic_guardrail/core/author_year.py) 对照编号书目的作者与发表年份，保留无法确定的标记。[manuscript_review.py](../src/academic_guardrail/core/manuscript_review.py) 将原因和候选条目写入队列。 |
 | 同一篇文献被引两次，为什么有两个结果？ | [parser.py](../src/academic_guardrail/core/parser.py) 的 `_add_occurrence` 记录每处正文引用，[manuscript_review.py](../src/academic_guardrail/core/manuscript_review.py) 为每处可审查引用建立独立证据包。 |
 | 怎样避免把别处的引文挂到这句话上？ | [review_store.py](../src/academic_guardrail/core/review_store.py) 在保存时检查稿件、原文和证据快照。[manuscript_report.py](../src/academic_guardrail/core/manuscript_report.py) 按稿件、引用位置和原始证据包重新校验关联。 |

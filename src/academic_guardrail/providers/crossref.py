@@ -29,9 +29,17 @@ class CrossrefProvider:
         titles = data.get("title", [])
         issued = data.get("issued", {}).get("date-parts", [])
         doi = ReferenceResolver.normalize_doi(data.get("DOI"))
-        # Only an explicit relation about this work confirms its retraction.
+        # An incoming notice updates this work. An outgoing "update-to" describes
+        # a different work, even when the current record is a retraction notice.
         relation = data.get("relation", {}).get("is-retracted-by", [])
-        confirmed = bool(relation)
+        notices = [update for update in data.get("updated-by") or []
+                   if isinstance(update, dict) and update.get("type") == "retraction"]
+        confirmed = bool(relation or notices)
+        notice_dois = [update["DOI"] for update in notices if update.get("DOI")]
+        sources = []
+        if notice_dois:
+            sources.append({"source": "Crossref", "kind": "official_metadata", "identifier": doi,
+                            "is_retracted": True, "detail": "Retraction notice: " + ", ".join(notice_dois)})
         return add_retraction_evidence({
             "title": titles[0] if titles else "",
             "doi": doi,
@@ -41,6 +49,7 @@ class CrossrefProvider:
             "publisher": data.get("publisher"),
             "type": data.get("type"),
             "is_retracted": confirmed,
+            "sources": sources,
             "retraction_suspected": data.get("type") in ("retraction", "retraction-notice"),
         }, "Crossref")
 
@@ -48,7 +57,7 @@ class CrossrefProvider:
         clean_doi = ReferenceResolver.normalize_doi(doi)
         if not clean_doi:
             return None
-        cache_key = self.cache.make_key("crossref_doi_v2", clean_doi)
+        cache_key = self.cache.make_key("crossref_doi_v3", clean_doi)
         cached = self.cache.get(cache_key)
         if cached is not None:
             return cached
@@ -65,7 +74,7 @@ class CrossrefProvider:
         return result
 
     async def search_by_title(self, query: str, rows: int = 5) -> List[Dict[str, Any]]:
-        cache_key = self.cache.make_key("crossref_title_v2", query, str(rows))
+        cache_key = self.cache.make_key("crossref_title_v3", query, str(rows))
         cached = self.cache.get(cache_key)
         if cached is not None:
             return cached

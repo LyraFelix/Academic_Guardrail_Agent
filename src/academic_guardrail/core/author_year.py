@@ -6,6 +6,7 @@ import unicodedata
 
 from academic_guardrail.core.bibliography import literal_text
 from academic_guardrail.core.identifiers import DOI_REGEX
+from academic_guardrail.core.ieee import quoted_article
 from academic_guardrail.core.models import Citation, CitationConfirmation
 
 
@@ -86,7 +87,12 @@ def _family_name(author):
 def publication_year(text: str, title: str | None) -> str | None:
     """Years mentioned in the work's title or DOI cannot establish its publication date."""
     reference = literal_text(text)
-    if title:
+    article = quoted_article(reference)
+    if article:
+        # Only the publication field can date a quoted work. Stop before online access details.
+        reference = re.split(r"\[online\]|\baccessed\b|\bavailable\s*:", article[2], flags=re.I)[0]
+        reference = re.sub(r"\barXiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?", "", reference, flags=re.I)
+    elif title:
         # An explicit author date takes precedence over a later access/update year.
         before_title = reference.partition(title)[0]
         author_date = re.search(rf"\(({YEAR})\)\.\s*$", before_title)

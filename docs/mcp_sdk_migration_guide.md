@@ -44,7 +44,7 @@ python -m venv .venv
 
 ## CI 为什么要安装 wheel
 
-`.github/workflows/ci.yml` 在 Ubuntu 的 Python 3.10–3.14 与 Windows 的 Python 3.12 上构建 wheel，安装该包及当前依赖，执行 `pip check`、全量测试和四条离线验收流程。测试不依赖之前机器上的 1.x 环境，也能发现包遗漏和命令行入口错误。
+`.github/workflows/ci.yml` 在 Ubuntu 的 Python 3.10–3.14 与 Windows 的 Python 3.12 上构建 wheel，安装该包及当前依赖，执行 `pip check`、全量测试和离线验收流程。测试不依赖之前机器上的 1.x 环境，也能发现包遗漏和命令行入口错误。
 
 矩阵关闭 `fail-fast`，某个环境失败不会取消其他环境。每个 job 保存依赖版本、JUnit 测试报告、wheel 和验收记录为 GitHub artifact（保留 14 天）。查看失败时先找对应提交和具体 job，再看安装版本与错误，不能以本地通过推断云端通过。
 

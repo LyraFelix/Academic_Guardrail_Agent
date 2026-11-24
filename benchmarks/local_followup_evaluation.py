@@ -9,11 +9,11 @@ import json
 from pathlib import Path
 import re
 
-import academic_guardrail
 from academic_guardrail.core.review_models import ClientJudgment
 from academic_guardrail.core.review_store import ReviewStore
 from benchmarks.client_comparison import DIRECT_INSTRUCTIONS, OUTPUT_INSTRUCTIONS, shared_evidence
 from benchmarks.datasets import sha256
+from benchmarks.provenance import verify_imported_core
 from scripts.codex_review_client import MODEL, REASONING, strict_schema
 from scripts.run_paired_review import inspect_answer, load_frozen_packet
 
@@ -60,27 +60,6 @@ PROTOCOL_RULES = {
     "boundary": "Purposive assistant-authored claims and reference judgments, not natural benchmark or human gold; held-out papers do not prove absence of pretraining exposure.",
 }
 TOKEN_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
-
-
-def verify_imported_core():
-    """Allow a matching wheel or source import, but never silently run stale core code."""
-    expected = Path(__file__).resolve().parents[1] / "src" / "academic_guardrail"
-    imported = Path(academic_guardrail.__file__).resolve().parent
-
-    def normalized_hashes(directory):
-        # Windows checkouts and wheels may differ only in CRLF versus LF. Keep
-        # every other byte and require the complete .py inventory to match.
-        return {path.relative_to(directory).as_posix():
-                hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-                for path in sorted(directory.rglob("*.py"))}
-
-    expected_hashes, imported_hashes = normalized_hashes(expected), normalized_hashes(imported)
-    if not expected_hashes or imported_hashes != expected_hashes:
-        changed = sorted(name for name in set(expected_hashes) | set(imported_hashes)
-                         if expected_hashes.get(name) != imported_hashes.get(name))
-        raise ValueError("Imported core differs from checkout Python sources: " + ", ".join(changed[:5]))
-    return {"path": str(imported), "matches_checkout": True,
-            "normalization": "CRLF to LF; complete .py inventory", "normalized_sha256": imported_hashes}
 
 
 def runtime_code_hashes():

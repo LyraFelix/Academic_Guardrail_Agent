@@ -2,7 +2,7 @@
 
 English | [中文](README_CN.md)
 
-Give your MCP client a Word or Markdown draft with a numbered bibliography and a folder of reference papers. The draft can cite an entry as `[2]` or by author and year, such as `(Chen et al., 2020)`. Academic Guardrail checks the client's quotes against the source text and puts judgments, source locations and citations that need the author's confirmation in one HTML report. A Python CLI also provides metadata, retraction and rule-based checks.
+Give your MCP client a Word, Markdown or text-layer PDF draft with a numbered bibliography and a folder of reference papers. The draft can cite an entry as `[2]` or by author and year, such as `(Chen et al., 2020)`. Academic Guardrail checks the client's quotes against the source text and puts judgments, source locations and citations that need the author's confirmation in one HTML report. A Python CLI also provides metadata, retraction and rule-based checks.
 
 ## Check a citation against the paper
 
@@ -18,7 +18,7 @@ After installing from source, run the offline example below. It replays explicit
 python -m scripts.validate_manuscript_review --output scratch/manuscript_demo
 ```
 
-Open `scratch/manuscript_demo/md/report.html` or `scratch/manuscript_demo/docx/report.html`. To review your own draft, give the client the paths to the draft, your references folder and a new HTML file. For example:
+Open `scratch/manuscript_demo/md/report.html` or `scratch/manuscript_demo/docx/report.html`. Choose a fresh output directory for each demo run. To review your own draft, give the client the paths to the draft, your references folder and a new HTML file. For example:
 
 > Review each citation in draft.docx against the papers in references/. Use the full text. Save each judgment with the exact quote and its location. Flag unmatched citations, missing sources and retractions. Export everything to draft_review.html.
 
@@ -47,6 +47,8 @@ academic-guardrail audit manuscript.docx --refs-dir references -o report.html
 academic-guardrail audit manuscript.docx --refs-dir references --offline -o report.html
 academic-guardrail verify "Attention Is All You Need" --detail detailed
 ```
+
+For CLI reports, choose an `.html` or `.md` destination outside your reference folder. Use a new filename for each draft version.
 
 `--offline` skips online provider construction and embedding model initialization/download. It consults the local retraction database and supplied reference files only. HTML reports use inline CSS/JavaScript and system fonts; opening/filtering them requires no CDN. Following a DOI link still opens an external website.
 
@@ -88,13 +90,22 @@ One MCP server exposes twelve tools and two workflow prompts.
 | `prepare_local_claim_review` | Match one local paper and freeze its real abstract or full text |
 | `follow_up_local_claim` | Search that same paper once for a gap recorded by the client; preserve earlier evidence |
 | `generate_claim_review_report` | Export selected saved judgments and their before/after evidence to HTML |
-| `prepare_manuscript_review` | Bind each occurrence in a Markdown or Word draft to its local source and evidence packet |
+| `prepare_manuscript_review` | Bind each occurrence in a Markdown, Word or text-layer PDF draft to its local source and evidence packet |
 | `generate_manuscript_review_report` | Combine the draft, saved judgments, exact quotes and unresolved occurrences in one HTML report |
 
 Configure an MCP client to launch the installed executable:
 
 ```json
 {"mcpServers": {"academic-guardrail": {"command": "academic-guardrail-mcp"}}}
+```
+
+If a desktop client cannot find the command, run `python -c "import sys; print(sys.executable)"` in the environment where you installed the project. Set `command` to the printed absolute path and `args` to `["-m", "academic_guardrail.mcp_server"]`.
+
+For Docker stdio, build the image from the repository root. Mount the draft, references and report folder under `/work`, then use container paths in tool arguments. The named volume preserves review IDs between launches.
+
+```sh
+docker build -t academic-guardrail:local .
+docker run --rm -i -v D:/papers:/work -v academic_guardrail_reviews:/state -e ACADEMIC_GUARDRAIL_REVIEW_DIR=/state academic-guardrail:local
 ```
 
 The manuscript workflow defaults to offline source retrieval. The client's model runs wherever you configured it. The CLI and the standard document audit provide rule-based checks. In an MCP client, `audit_document_claims` with `client_review: true` starts the manuscript review queue. Set `offline: true` on this entry point for local sources only.

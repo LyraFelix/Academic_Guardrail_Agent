@@ -40,6 +40,46 @@ async def save_row(row, **changes):
 
 
 @pytest.mark.asyncio
+async def test_pdf_manuscript_preserves_draft_page_and_saved_judgment(draft, tmp_path, make_text_pdf):
+    _, refs, source = draft
+    manuscript = tmp_path / "submission.pdf"
+    make_text_pdf(manuscript, ["Title page", "The treatment reduced mortality by 25% [1].\nReferences\n"
+                               "[1] Jane Doe. Local Follow-up Study[J]. 2024. doi: 10.1234/local-study"])
+    queue = json.loads(await mcp.audit_document_claims(str(manuscript), str(refs), offline=True, client_review=True))
+    row, = queue["occurrences"]
+    assert queue["total_references"] == 1
+    assert row["state"] == "PENDING" and row["source_path"] == str(source)
+    assert row["location"]["page"] == 2 and row["marker"] == "[1]"
+    saved = await save_row(row)
+    output = tmp_path / "report.html"
+    report = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(output))
+    assert report["reviewed_count"] == 1 and report["occurrences"][0]["review_id"] == saved["review_id"]
+    assert saved["quotes"][0]["quote"] in output.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_pdf_range_binds_only_the_available_papers(tmp_path, make_text_pdf):
+    refs = tmp_path / "references"
+    refs.mkdir()
+    studies = [("A. Palmer", "Ada Palmer", "Wind patterns in coastal valleys"),
+               ("K. Ford", "Ken Ford", "Daily temperatures on forest slopes"),
+               ("D. Reed", "Dora Reed", "Snowfall in mountain basins")]
+    bibliography = []
+    for index, (byline, author, title) in enumerate(studies, 1):
+        bibliography.append(f'[{index}] {byline}, "{title}," Proceedings of Climate Studies, 2024.')
+        if index != 2:
+            make_text_pdf(refs / f"download{index}.pdf", [f"{title}\n{author}\nAbstract\nDaily observations were recorded."])
+    manuscript = make_text_pdf(tmp_path / "draft.pdf", [
+        "I. Introduction\nWeather varied by location [1]-[3].\nReferences\n" + "\n".join(bibliography)])
+    queue = await mcp.prepare_manuscript_review(str(manuscript), str(refs), offline=True)
+    rows = queue["occurrences"]
+    assert [row["citation_id"] for row in rows] == ["cit_1", "cit_2", "cit_3"]
+    assert [row["state"] for row in rows] == ["PENDING", "BLOCKED", "PENDING"]
+    assert [Path(rows[i]["source_path"]).name for i in (0, 2)] == ["download1.pdf", "download3.pdf"]
+    assert all(row["claim"] == "Weather varied by location [1]-[3]." for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_invalid_report_target_leaves_no_manuscript_packets(draft, tmp_path):
     document, refs, _ = draft
     existing = tmp_path / "previous.html"

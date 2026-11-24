@@ -21,7 +21,7 @@ if sys.platform == "win32":
 console = Console(force_terminal=True)
 
 from typing import Optional
-from academic_guardrail.core.reporter import ReportGenerator
+from academic_guardrail.core.reporter import ReportGenerator, write_static_report
 from academic_guardrail.core.models import RiskLevel
 from academic_guardrail.core.service import AuditService
 from academic_guardrail.core.result_formatter import citation_from_text, format_result, format_counts, format_diagnostic
@@ -35,7 +35,7 @@ def main():
 
 @main.command()
 @click.argument('file_path', type=click.Path(exists=True))
-@click.option('--output', '-o', type=click.Path(), help='Output report file path (.html or .md)')
+@click.option('--output', '-o', type=click.Path(), help='报告路径（.html、.htm、.md）。Markdown 报告请放在参考文献目录外。')
 @click.option('--refs-dir', '-r', type=click.Path(exists=True), help='包含参考文献 PDF/DOCX/TXT 原文的本地文件夹')
 @click.option('--email', '-e', type=str, help='Crossref/OpenAlex Polite Pool 用户身份邮箱')
 @click.option('--offline', is_flag=True, help='仅查询本地撤稿库和参考文件，禁用在线查询与嵌入模型')
@@ -48,8 +48,16 @@ def audit(file_path: str, output: str, refs_dir: Optional[str], email: Optional[
     if open_browser and not output:
         output = f"{os.path.splitext(file_path)[0]}_report.html"
 
-    if output and Path(output).resolve() == Path(file_path).resolve():
-        raise click.BadParameter("报告路径不能覆盖输入原稿", param_hint="--output")
+    destination = Path(output).expanduser() if output else None
+    if destination is not None:
+        suffix = destination.suffix.lower()
+        if suffix not in {".html", ".htm", ".md"}:
+            raise click.BadParameter("报告需要 .html、.htm 或 .md 扩展名", param_hint="--output")
+        resolved = destination.resolve()
+        if destination.is_symlink() or resolved == Path(file_path).resolve():
+            raise click.BadParameter("请选择独立的报告文件，避免覆盖输入原稿或符号链接", param_hint="--output")
+        if suffix == ".md" and refs_dir and resolved.is_relative_to(Path(refs_dir).resolve()):
+            raise click.BadParameter("参考目录中的 Markdown 会被作为原文读取，请把报告放在此目录外", param_hint="--output")
 
     async def _run_audit():
         service = AuditService(offline=offline, email=email)
@@ -83,20 +91,22 @@ def audit(file_path: str, output: str, refs_dir: Optional[str], email: Optional[
             console.print(table)
             console.print(f"\n[bold]结果等级汇总[/bold]: 结果条数: {report.total_citations} | [green]🟢 本次检查通过: {report.passed_count}[/green] | [blue]🔵 提示: {report.notice_count}[/blue] | [yellow]🟡 警告: {report.warning_count}[/yellow] | [red]🔴 高危: {report.danger_count}[/red]")
 
-            if output:
+            if destination is not None:
                 generator = ReportGenerator()
-                if output.endswith('.html'):
+                html = destination.suffix.lower() in {".html", ".htm"}
+                if html:
                     content = generator.generate_html(report)
                 else:
                     content = generator.generate_markdown(report)
-                with open(output, 'w', encoding='utf-8') as f:
-                    f.write(content)
+                try:
+                    write_static_report(destination, content)
+                except FileExistsError as exc:
+                    raise click.ClickException(str(exc)) from exc
                 console.print(f"[bold green]审查报告已成功输出至:[/bold green] {output}")
 
-                if open_browser and output.endswith('.html'):
-                    abs_path = os.path.abspath(output)
-                    console.print(f"[bold cyan]🌐 正在自动调起浏览器展示审计报告...[/bold cyan]")
-                    webbrowser.open(f"file:///{abs_path}")
+                if open_browser and html:
+                    console.print("[bold cyan]🌐 正在自动调起浏览器展示审计报告...[/bold cyan]")
+                    webbrowser.open(destination.resolve().as_uri())
         finally:
             await service.close()
 

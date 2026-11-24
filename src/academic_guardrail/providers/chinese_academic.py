@@ -86,7 +86,7 @@ class ChineseAcademicProvider:
             return cached
         base = os.environ.get("SEMANTIC_SCHOLAR_API_BASE", "https://api.semanticscholar.org/graph/v1")
         url = (f"{base}/paper/search?query={urllib.parse.quote(query, safe='')}&limit={limit}"
-               "&fields=title,authors,year,externalIds,abstract,isRetracted,venue")
+               "&fields=title,authors,year,externalIds,abstract,venue")
         response = await self.client.get_json(url)
         if not response or not isinstance(response.get("data"), list):
             raise ProviderError("Semantic Scholar returned an invalid search response")
@@ -98,7 +98,6 @@ class ChineseAcademicProvider:
                 "authors": [a["name"] for a in paper.get("authors", []) if a.get("name")],
                 "year": paper.get("year"), "venue": paper.get("venue"),
                 "abstract": paper.get("abstract") or "",
-                "is_retracted": paper.get("isRetracted"),
             }, "Semantic Scholar"))
         # A successful empty search can be cached. Exceptions never reach this line.
         self.cache.set(cache_key, results)

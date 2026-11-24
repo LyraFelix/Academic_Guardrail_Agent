@@ -15,6 +15,7 @@ from unittest.mock import patch
 from benchmarks.datasets import ROOT, load_gold, load_inputs, read_records, sha256, write_json
 from benchmarks.metrics import score_predictions
 from benchmarks.predictors import METHOD_CONFIGS, make_predictor
+from benchmarks.provenance import verify_imported_core
 from benchmarks.reporting import write_reports
 from benchmarks.schema import Prediction
 
@@ -73,12 +74,14 @@ def run_benchmark(dataset: Path, destination: Path, method="guardrail"):
     inputs, dataset_manifest = load_inputs(dataset)
     if method not in METHOD_CONFIGS:
         raise ValueError(f"Unknown method: {method}")
+    imported = verify_imported_core()
     destination.mkdir(parents=True, exist_ok=False)
     attempts, predictions = [], []
     manifest = {"schema_version": 1, "status": "incomplete", "method": method,
                 "method_config": METHOD_CONFIGS[method], "dataset": dataset_manifest,
                 "dataset_manifest_sha256": sha256(dataset / "manifest.json"),
                 "started_utc": datetime.now(timezone.utc).isoformat(), "code": _code_record(),
+                "imported_core_verified": imported["matches_checkout"],
                 "environment": {"python": platform.python_version(), "platform": platform.system(),
                                 "executable": sys.executable,
                                 "packages": {name: version(name) for name in ("pydantic", "mcp", "httpx", "pypdf", "python-docx", "click", "rich")}},
@@ -106,6 +109,9 @@ def run_benchmark(dataset: Path, destination: Path, method="guardrail"):
         gold = load_gold(dataset)
         metrics = score_predictions(dataset_manifest["protocol"], inputs, gold, predictions)
         _verify_snapshot(dataset, manifest, include_gold=True)
+        if (_code_record()["normalized_source_sha256"] != manifest["code"]["normalized_source_sha256"]
+                or verify_imported_core() != imported):
+            raise ValueError("Benchmark code changed during the run")
         write_json(destination / "metrics.json", metrics)
         write_reports(destination, metrics, inputs, gold, predictions)
         manifest.update({"status": "completed_with_errors" if metrics["errors"] or attempts else "completed",
@@ -148,6 +154,8 @@ def compare_runs(directories):
     if len(directories) < 2:
         raise ValueError("Comparison requires at least two runs")
     runs = [_read_run(directory)[0] for directory in directories]
+    if len({_digest(run) for run in runs}) != len(runs):
+        raise ValueError("Replay verification requires distinct runs, not copies of one recorded run")
     if len({run["dataset_manifest_sha256"] for run in runs}) != 1:
         raise ValueError("Cannot compare different dataset versions/protocols")
     same_method = len({_digest(run["method_config"]) for run in runs}) == 1
@@ -157,7 +165,7 @@ def compare_runs(directories):
     return {"dataset_identical": True, "same_method": same_method, "same_code": same_code,
             "same_environment": same_environment, "same_semantic_outputs": same_outputs,
             "replay_verified": same_method and same_code and same_environment and same_outputs and
-                               all(run["status"] == "completed" for run in runs),
+                               all(run["status"] == "completed" and run.get("imported_core_verified") for run in runs),
             "runs": [{"path": str(path), "method": run["method"], "status": run["status"],
                       "metrics": json.loads((path / "metrics.json").read_text(encoding="utf-8"))}
                      for path, run in zip(directories, runs)]}

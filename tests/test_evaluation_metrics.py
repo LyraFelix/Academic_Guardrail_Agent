@@ -6,6 +6,14 @@ from benchmarks.metrics import score_predictions
 from benchmarks.schema import GoldCase, InputCase, Prediction
 
 
+def test_uncategorized_case_is_counted_in_its_reported_bucket():
+    inputs = [InputCase(id="a", claim_id="a", doc_id="d", claim="Observed.", sentences=["Observed."])]
+    gold = [GoldCase(id="a", expected_state="REVIEW_REQUIRED")]
+    predictions = [Prediction(id="a", state="REVIEW_REQUIRED")]
+    result = score_predictions("semantic_regression_v1", inputs, gold, predictions)
+    assert result["categories"]["unspecified"] == {"numerator": 1, "denominator": 1, "value": 1.0}
+
+
 def sample_data():
     labels = ["CONTRADICT", "SUPPORT", "CONTRADICT", "NEI", "SUPPORT"]
     states = ["POTENTIAL_CONFLICT", "POTENTIAL_CONFLICT", "ERROR", "REVIEW_REQUIRED", "TEXT_ALIGNED"]

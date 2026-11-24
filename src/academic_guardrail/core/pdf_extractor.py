@@ -9,6 +9,8 @@ import logging
 from io import BytesIO
 from typing import List
 
+from academic_guardrail.core.pdf_unicode import decode_pdf_unicode
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -36,13 +38,32 @@ class PDFTextExtractor:
     @staticmethod
     def extract_pages(file_path: str, *, source_bytes: bytes | None = None) -> List[str]:
         """Keep every physical page, including pages with no extractable text."""
+        pages, _ = PDFTextExtractor.read(file_path, source_bytes=source_bytes)
+        return pages
+
+    @staticmethod
+    def read(file_path: str, *, source_bytes: bytes | None = None, with_identity=False,
+             invalid_glyphs_by_page: dict[int, int] | None = None):
+        """Read the first page's identity only when indexing a reference paper."""
+        from academic_guardrail.core.pdf_identity import first_page_identity
+
         if not _HAS_PYPDF:
             raise RuntimeError(
                 "pypdf is required for PDF parsing. "
                 "Install it with: pip install pypdf"
             )
         reader = pypdf.PdfReader(BytesIO(source_bytes) if source_bytes is not None else file_path)
-        return [page.extract_text() or "" for page in reader.pages]
+        pages, identity = [], None
+        for number, page in enumerate(reader.pages):
+            if number == 0 and with_identity:
+                text, identity = first_page_identity(page, reader.metadata)
+            else:
+                text = page.extract_text() or ""
+            decoded, unresolved = decode_pdf_unicode(text)
+            pages.append(decoded)
+            if unresolved and invalid_glyphs_by_page is not None:
+                invalid_glyphs_by_page[number + 1] = unresolved
+        return pages, identity
 
     @staticmethod
     def extract(file_path: str, *, source_bytes: bytes | None = None) -> str:

@@ -41,8 +41,8 @@ async def prepare_manuscript(file_path: str, refs_dir: str, initial_scope: str, 
     """Hash the bytes actually parsed, index the library once and publish an immutable review queue."""
     document = Path(file_path).expanduser().resolve()
     root = Path(refs_dir).expanduser().resolve()
-    if document.suffix.lower() not in {".md", ".docx"}:
-        raise ValueError("Provide a local .md or .docx manuscript")
+    if document.suffix.lower() not in {".md", ".docx", ".pdf"}:
+        raise ValueError("Provide a local .md, .docx or text-layer .pdf manuscript")
     if not refs_dir.strip() or not root.is_dir():
         raise ValueError("Provide an existing local reference directory")
     if initial_scope not in {"abstract", "full_text"}:

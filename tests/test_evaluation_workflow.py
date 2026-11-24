@@ -12,6 +12,32 @@ from benchmarks.predictors import sentence_ids_for_excerpt
 from benchmarks.runner import compare_runs, rescore_run, run_benchmark
 
 
+def test_copy_of_a_run_cannot_verify_an_independent_replay(tmp_path):
+    from shutil import copytree
+
+    dataset, run = tmp_path / "dataset", tmp_path / "run"
+    prepare_regression(dataset)
+    run_benchmark(dataset, run)
+    duplicate = copytree(run, tmp_path / "copy")
+    for other in (run, duplicate):
+        with pytest.raises(ValueError, match="distinct runs"):
+            compare_runs([run, other])
+
+
+def test_regression_runner_detects_a_stale_installed_package(tmp_path, monkeypatch):
+    import academic_guardrail
+
+    dataset, run = tmp_path / "dataset", tmp_path / "run"
+    prepare_regression(dataset)
+    other = tmp_path / "old_install" / "__init__.py"
+    other.parent.mkdir()
+    other.write_text("# earlier checkout\n", encoding="utf-8")
+    monkeypatch.setattr(academic_guardrail, "__file__", str(other))
+    with pytest.raises(ValueError, match="Imported core differs"):
+        run_benchmark(dataset, run)
+    assert not (run / "predictions.jsonl").exists()
+
+
 def test_full_run_and_scoring_replay_are_deterministic(tmp_path):
     dataset = tmp_path / "dataset"
     prepare_regression(dataset)

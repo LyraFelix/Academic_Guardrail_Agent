@@ -3,9 +3,12 @@
 import html
 import ntpath
 import re
+import stat
+from pathlib import Path
 from urllib.parse import quote
 
 from academic_guardrail.core.models import DocumentAuditReport, RiskLevel
+from academic_guardrail.core.atomic_file import atomic_text_file
 from academic_guardrail.core.result_formatter import format_counts, format_diagnostic, format_location
 
 SCOPE = (
@@ -15,6 +18,8 @@ SCOPE = (
     "未发现撤稿记录不等于确认从未撤稿；请结合来源、检索范围与人工阅读判断。"
 )
 EMPTY = "未提取到引用；当前没有可核查条目，不代表文档已通过审查。"
+MARKDOWN_TITLE = "# 🛡️ 学术论文引用与断言审查报告 (Academic Guardrail Report)"
+STATIC_HTML_PREFIX = "<!DOCTYPE html>\n<!-- Academic Guardrail static audit report -->"
 RETRACTION_LABELS = {
     "CONFIRMED": "已确认撤稿", "SUSPECTED": "疑似撤稿，需复核",
     "NO_RECORD": "本次查询未发现撤稿记录", "NOT_CHECKED": "未完成撤稿检查",
@@ -131,11 +136,39 @@ def _doi_html(doi):
     return f'<a href="{_escape(target)}" target="_blank" rel="noopener noreferrer">{_escape(doi)}</a>'
 
 
+def _can_refresh_static_report(path: Path) -> bool:
+    """Keep drafts, third-party pages and client-reviewed reports intact."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISREG(info.st_mode):
+        with path.open(encoding="utf-8-sig", errors="replace") as stream:
+            header = stream.read(16384)
+        if path.suffix.lower() == ".md":
+            if header.startswith(MARKDOWN_TITLE + "\n**审计文件**: "):
+                return True
+        elif header.startswith(STATIC_HTML_PREFIX + "\n"):
+            return True
+        elif (header.startswith('<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="UTF-8">')
+              and "<title>引用核查报告 · " in header[:1024]
+              and re.search(r'<p class="muted">服务端 · [^<]*</p><p class="scope">', header)):
+            # Prior to the HTML marker, static reports placed the rule scope
+            # directly after the mode. Manuscript reports insert a review section.
+            return True
+    raise FileExistsError(f"目标已存在，无法识别为本项目的静态报告，请选择新的输出路径：{path}")
+
+
+def write_static_report(destination: Path, content: str) -> None:
+    with atomic_text_file(destination, replace_if=_can_refresh_static_report) as handle:
+        handle.write(content)
+
+
 class ReportGenerator:
     """Render service results without adding new verification conclusions."""
 
     def generate_markdown(self, report: DocumentAuditReport) -> str:
-        lines = ["# 🛡️ 学术论文引用与断言审查报告 (Academic Guardrail Report)",
+        lines = [MARKDOWN_TITLE,
                  f"**审计文件**: {_markdown(ntpath.basename(report.document_path))}",
                  f"**核查模式**: {'离线' if getattr(report, 'offline', False) else '在线（以实际来源为准）'}",
                  f"**核查计数**: {_markdown(format_counts(report))}",
@@ -274,7 +307,8 @@ class ReportGenerator:
                         f'<p class="muted">{_escape(format_counts(report))}</p>')
         if occurrence_html is not None:
             rule_summary = "<details><summary>准备稿件时的文献元数据与规则计数</summary>" + rule_summary + "</details>"
-        return f'''<!DOCTYPE html>
+        html_prefix = STATIC_HTML_PREFIX if occurrence_html is None else "<!DOCTYPE html>"
+        return f'''{html_prefix}
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">

@@ -9,12 +9,16 @@ from academic_guardrail.core.author_year import BodyMarker, author_year_markers,
 from academic_guardrail.core.bibliography import group_end, literal_text, parse_bibtex
 from academic_guardrail.core.exceptions import ParserError
 from academic_guardrail.core.identifiers import DOI_REGEX, clean_doi, extract_doi
+from academic_guardrail.core.ieee import pdf_heading_ends, quoted_article
 from academic_guardrail.core.models import Citation, CitationConfirmation, ContextClaim, ParsedDocument, ParseDiagnostic
 from academic_guardrail.core.text_extraction import ExtractedText, read_document
 
 REFERENCE_HEADING = re.compile(r"(?im)^\s*#{0,6}\s*(?:references|bibliography|参考文献)\s*[:：]?\s*$")
 REFERENCE_START = re.compile(r"(?m)^[ \t]*(?:\[(\d+)\]|(\d+)[.)])[ \t]+([^\n]+)")
-NUMBER_MARKER = re.compile(r"\[\s*([\d\s,，\-–—]+)\s*\]")
+# Try a range spanning two brackets before a single bracket/group. The dash may wrap once.
+WRAP_SPACE = r"[ \t]*(?:\n[ \t]*)?"
+NUMBER_MARKER = re.compile(rf"\[\s*(\d+)\s*\]{WRAP_SPACE}[-–—]{WRAP_SPACE}\[\s*(\d+)\s*\]|"
+                           r"\[\s*([\d\s,，\-–—]+)\s*\]")
 CITE_COMMAND = re.compile(r"\\(?:cite|citep|citet|parencite|textcite|autocite|footcite)\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]+)\}")
 BIBITEM = re.compile(r"\\bibitem\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}")
 AUTHOR_SEPARATOR = r"(?:[,，;；]\s*(?:(?:and|&)\s+)?|\s+(?:and|&)\s+)"
@@ -45,9 +49,12 @@ def _claim_boundaries(document: ExtractedText, body: str, marker_spans):
     """Index sentence and paragraph boundaries once, in the original coordinate system."""
     paragraph_breaks = {0, len(body), *document.paragraph_starts}
     paragraph_breaks.update(match.end() for match in re.finditer(r"\n[ \t]*\n", body))
-    if Path(document.file_path).suffix.lower() == ".md":
+    suffix = Path(document.file_path).suffix.lower()
+    if suffix == ".md":
         for heading in MARKDOWN_HEADING.finditer(body):
             paragraph_breaks.update(heading.span())
+    elif suffix == ".pdf":
+        paragraph_breaks.update(pdf_heading_ends(body))
     paragraphs = sorted(paragraph_breaks)
     # A period inside a marker (et al., p. 2, etc.) cannot terminate the claim.
     spans = sorted(set(marker_spans))
@@ -101,7 +108,14 @@ def _number_keys(content: str) -> list[str]:
             keys.extend(str(number) for number in range(start, end + 1))
         else:
             raise ValueError("Malformed citation group")
+        if len(keys) > 1000:
+            raise ValueError("Citation group exceeds 1000 entries")
     return list(dict.fromkeys(keys))
+
+
+def _marker_keys(match: re.Match) -> list[str]:
+    first, last, group = match.groups()
+    return _number_keys(group if group is not None else f"{first}-{last}")
 
 
 def _reference_fields(head: str) -> tuple[list[str], str]:
@@ -127,12 +141,19 @@ def _reference_fields(head: str) -> tuple[list[str], str]:
 
 def _reference(key: str, raw: str, content: str, document: ExtractedText, start: int, end: int) -> Citation:
     content = literal_text(content)
-    head = re.split(r"\[[JMDCRNPS](?:/OL)?\]", content, maxsplit=1, flags=re.I)[0]
-    authors, title_field = _reference_fields(head)
-    title = re.split(r"\.\s+", title_field, maxsplit=1)[0]
+    article = quoted_article(content)
+    if article:
+        author_field, title, publication = article
+        authors = re.split(AUTHOR_SEPARATOR, author_field)
+        doi = extract_doi(publication)
+    else:
+        head = re.split(r"\[[JMDCRNPS](?:/OL)?\]", content, maxsplit=1, flags=re.I)[0]
+        authors, title_field = _reference_fields(head)
+        title = re.split(r"\.\s+", title_field, maxsplit=1)[0]
+        doi = extract_doi(content)
     year = publication_year(content, title)
     location = document.location(start, end)
-    return Citation(id=f"cit_{key}", raw_text=raw, doi=extract_doi(content),
+    return Citation(id=f"cit_{key}", raw_text=raw, doi=doi,
                     title=title.strip().rstrip(".") if title and not DOI_REGEX.fullmatch(title.rstrip(".")) else None,
                     authors=[a.strip() for a in authors if a.strip()], year=int(year[:4]) if year else None,
                     location=location, location_info=f"{document.file_path} Line {location.line}")
@@ -169,11 +190,11 @@ class DocumentParser:
                            for key in dict.fromkeys(k.strip() for k in m.group(1).split(","))]
             else:
                 body = self._numbered_references(document, body, parsed)
-                markers = list(author_year_markers(body, parsed.citations)) if suffix in {".md", ".docx", ".txt"} else []
+                markers = list(author_year_markers(body, parsed.citations)) if suffix in {".md", ".docx", ".txt", ".pdf"} else []
                 for match in NUMBER_MARKER.finditer(body):
                     try:
                         markers.extend(BodyMarker(*match.span(), f"cit_{key}", match.span())
-                                       for key in _number_keys(match.group(1)))
+                                       for key in _marker_keys(match))
                     except ValueError as exc:
                         parsed.diagnostics.append(ParseDiagnostic(code="INVALID_CITATION_RANGE", message=str(exc), location=document.location(*match.span())))
             bounds = _claim_boundaries(document, body, (item.group_span for item in markers))
@@ -211,7 +232,7 @@ class DocumentParser:
     def _line_contains_citation(line: str, cite_num: str) -> bool:
         for match in NUMBER_MARKER.finditer(line):
             try:
-                if cite_num in _number_keys(match.group(1)):
+                if cite_num in _marker_keys(match):
                     return True
             except ValueError:
                 continue

@@ -32,12 +32,15 @@ def score_predictions(protocol, inputs, gold, predictions):
         if any(g.expected_state is None or g.label is not None for _, g, _ in rows):
             raise ValueError("Regression labels require expected_state only")
         passed = lambda g, p: p.state == g.expected_state and set(g.required_codes) <= {f.get("code") for f in p.findings}
+        by_category = {}
+        for item, label, prediction in rows:
+            category = item.category or "unspecified"
+            by_category.setdefault(category, []).append(passed(label, prediction))
         common.update({"evidence_boundary": "development_regression_not_held_out_accuracy",
                        "state_match": rate(sum(g.expected_state == p.state for _, g, p in rows), len(rows)),
                        "case_pass": rate(sum(passed(g, p) for _, g, p in rows), len(rows)),
-                       "categories": {category: rate(sum(passed(g, p) for i, g, p in rows if i.category == category),
-                                                     sum(i.category == category for i, _, _ in rows))
-                                      for category in sorted({i.category or "unspecified" for i in inputs})}})
+                       "categories": {name: rate(sum(outcomes), len(outcomes))
+                                      for name, outcomes in sorted(by_category.items())}})
         return common
     if protocol != "scifact_cited_abstract_v1":
         raise ValueError(f"Unknown scoring protocol: {protocol}")

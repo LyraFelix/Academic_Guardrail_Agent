@@ -59,11 +59,14 @@ def save_initial_packet(storage: ReviewStore, claim: str, reference: Verificatio
                         *, manuscript_binding: dict | None = None) -> ReviewPacket:
     """Reuse an already resolved paper; keep one distinct packet per manuscript occurrence."""
     if initial_scope == "full_text":
-        passages = paper.passages
+        # Append the printed title so the existing body evidence IDs retain their order.
+        passages = [*paper.passages, paper.title_passage] if paper.title_passage else paper.passages
     else:
         passages = ([EvidencePassage(text=paper.abstract, source_kind="LOCAL_ABSTRACT",
                                      location=paper.abstract_location)] if paper.abstract else [])
     packet = build_review_packet(claim, passages, reference)
+    if initial_scope == "full_text" and paper.title_passage:
+        packet.instructions += "\nLOCAL_TITLE identifies the paper by its printed title. Use its body for findings and methods."
     packet.reference["local_source_binding"] = source.model_dump(mode="json")
     if manuscript_binding is not None:
         packet.reference["manuscript_occurrence"] = {**manuscript_binding, "root_packet_id": packet.packet_id}

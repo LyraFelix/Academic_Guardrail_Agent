@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-把带编号参考文献表的 Word 或 Markdown 初稿和参考论文目录交给已有的 MCP 客户端。正文可以混用 `[2]` 和 `(Chen et al., 2020)`。Academic Guardrail 逐字核对客户端给出的引文，把判断、原文位置和需要作者确认的引用汇入同一份 HTML 报告。Python 命令行也可用于核验文献元数据、查询撤稿和运行规则检查。
+把带编号参考文献表的 Word、Markdown 或文本层 PDF 初稿和参考论文目录交给已有的 MCP 客户端。正文可以混用 `[2]` 和 `(Chen et al., 2020)`。Academic Guardrail 逐字核对客户端给出的引文，把判断、原文位置和需要作者确认的引用汇入同一份 HTML 报告。Python 命令行也可用于核验文献元数据、查询撤稿和运行规则检查。
 
 ## 一个引用写错了，怎样找到原文？
 
@@ -18,7 +18,7 @@
 python -m scripts.validate_manuscript_review --output scratch/manuscript_demo
 ```
 
-打开 `scratch/manuscript_demo/md/report.html` 或 `scratch/manuscript_demo/docx/report.html`。换成自己的稿件时，把初稿、参考文献目录和一个新的 HTML 输出路径告诉客户端，例如：
+打开 `scratch/manuscript_demo/md/report.html` 或 `scratch/manuscript_demo/docx/report.html`。重跑示例时选一个新的输出目录。换成自己的稿件时，把初稿、参考文献目录和一个新的 HTML 输出路径告诉客户端，例如：
 
 > 用 Academic Guardrail 审查 draft.docx 里每一处引用，逐篇读取 references 里的论文全文。把每处判断、逐字引文和原文位置放在一起，标出书目匹配不上的引用、缺少的原文和已撤稿的条目，导出到 draft_review.html。
 
@@ -52,6 +52,8 @@ academic-guardrail audit manuscript.docx --refs-dir references --offline -o repo
 # 单条文献元数据查询；不做正文断言核验
 academic-guardrail verify "Attention Is All You Need" --detail detailed
 ```
+
+CLI 报告请输出到参考文献目录之外的 `.html` 或 `.md` 路径，每个稿件版本可选一个新文件名。
 
 离线模式不创建在线数据源客户端，不加载或下载嵌入模型。HTML 报告的 CSS 和 JavaScript 全部内联，可离线打开、搜索和筛选；点击 DOI 链接仍会打开外部网站。
 
@@ -95,7 +97,7 @@ academic-guardrail verify "Attention Is All You Need" --detail detailed
 | `prepare_local_claim_review` | 匹配一份本地论文，保存真实摘要或全文证据 |
 | `follow_up_local_claim` | 根据已记录的缺口，在同一篇论文中定向补查一次，保留原证据 |
 | `generate_claim_review_report` | 将选定判断及补查前后的证据导出为 HTML |
-| `prepare_manuscript_review` | 为 Markdown 或 Word 初稿中每处引用绑定本地文献和证据包 |
+| `prepare_manuscript_review` | 为 Markdown、Word 或文本层 PDF 初稿中每处引用绑定本地文献和证据包 |
 | `generate_manuscript_review_report` | 在同一份 HTML 中展示初稿、客户端判断、逐字引文和未解决的引用 |
 
 MCP 客户端可以启动源码安装后生成的命令：
@@ -108,6 +110,15 @@ MCP 客户端可以启动源码安装后生成的命令：
     }
   }
 }
+```
+
+如果桌面客户端提示找不到命令，在安装本项目的环境里运行 `python -c "import sys; print(sys.executable)"`。将打印出的解释器绝对路径填入 `command`，并加上 `"args": ["-m", "academic_guardrail.mcp_server"]`。
+
+通过 Docker 启动时，在仓库根目录构建镜像。下面假设稿件、参考目录和报告都放在主机的 `D:/papers` 下。工具参数要填写容器内的 `/work/...` 路径；命名卷用来保留退出容器后的审查记录。
+
+```powershell
+docker build -t academic-guardrail:local .
+docker run --rm -i -v D:/papers:/work -v academic_guardrail_reviews:/state -e ACADEMIC_GUARDRAIL_REVIEW_DIR=/state academic-guardrail:local
 ```
 
 整稿工作流默认离线取证，客户端使用你配置的模型。CLI 和普通文档审计提供规则检查。在 MCP 客户端把 `audit_document_claims` 的 `client_review` 设为 `true` 就能开始整稿语义审查，同时设置 `offline: true` 可限定服务端只用本地来源。

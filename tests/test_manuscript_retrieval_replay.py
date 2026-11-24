@@ -59,5 +59,7 @@ def test_manifest_hashes_word_layout_source_without_loading_docx_reader(monkeypa
     name = "academic_guardrail.core.docx_numbering"
     monkeypatch.delitem(sys.modules, name, raising=False)
     path = Path(find_spec(name).origin)
-    assert runtime_hashes()["docx_numbering"] == sha256(path.read_bytes()).hexdigest()
+    hashes = runtime_hashes()
+    assert hashes["docx_numbering"] == sha256(path.read_bytes()).hexdigest()
+    assert {"pdf_extractor", "pdf_identity", "ref_resolver", "providers.crossref"} <= hashes.keys()
     assert name not in sys.modules

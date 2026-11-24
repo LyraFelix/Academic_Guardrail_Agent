@@ -6,6 +6,7 @@ from pathlib import Path
 
 from academic_guardrail.core.exceptions import ParserError
 from academic_guardrail.core.models import ParseDiagnostic, SourceLocation
+from academic_guardrail.core.pdf_identity import PDFIdentity
 
 
 @dataclass
@@ -17,6 +18,7 @@ class ExtractedText:
     paragraph_starts: list[int] = field(default_factory=list)
     list_numbers: dict[int, int | None] = field(default_factory=dict)  # Word paragraph offset -> displayed number.
     heading_levels: dict[int, int] = field(default_factory=dict)  # Word paragraph offset -> outline level.
+    pdf_identity: PDFIdentity | None = None
 
     def location(self, start: int, end: int) -> SourceLocation:
         page = None
@@ -67,7 +69,7 @@ def _read_docx(path: Path, raw_bytes: bytes) -> ExtractedText:
     return document
 
 
-def read_document(file_path: str, *, source_bytes: bytes | None = None) -> ExtractedText:
+def read_document(file_path: str, *, source_bytes: bytes | None = None, with_pdf_identity=False) -> ExtractedText:
     """Parse supplied bytes without reopening the path, retaining its coordinates.
 
     PDF pages use two-newline separators; other formats have no page claims.
@@ -80,11 +82,20 @@ def read_document(file_path: str, *, source_bytes: bytes | None = None) -> Extra
         raw_bytes = path.read_bytes() if source_bytes is None else source_bytes
         if path.suffix.lower() == ".pdf":
             from academic_guardrail.core.pdf_extractor import PDFTextExtractor
-            pages = PDFTextExtractor.extract_pages(str(path), source_bytes=raw_bytes)
-            document = ExtractedText(str(path), "\n\n".join(pages))
+            invalid_glyphs = {}
+            pages, identity = PDFTextExtractor.read(
+                str(path), source_bytes=raw_bytes, with_identity=with_pdf_identity,
+                invalid_glyphs_by_page=invalid_glyphs)
+            document = ExtractedText(str(path), "\n\n".join(pages), pdf_identity=identity)
             offset = 0
             for number, text in enumerate(pages, 1):
                 document.page_starts.append(offset)
+                if number in invalid_glyphs:
+                    document.diagnostics.append(ParseDiagnostic(
+                        code="INVALID_PDF_UNICODE",
+                        message=f"PDF 第 {number} 页有 {invalid_glyphs[number]} 个无法解码的字符，已标为 �。请对照原页核实。",
+                        location=SourceLocation(file_path=str(path), page=number,
+                                                char_start=offset, char_end=offset + len(text))))
                 if not text.strip():
                     document.diagnostics.append(ParseDiagnostic(
                         code="EMPTY_PDF_PAGE", message=f"PDF 第 {number} 页无可提取文本；未执行 OCR。",

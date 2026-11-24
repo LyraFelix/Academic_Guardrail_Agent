@@ -116,6 +116,13 @@ class AuditService:
             return PreparedReference(result, [])
         evidence = await self._collect_evidence(citation)
         preliminary = decide_reference(citation, evidence)
+        if (preliminary.status == VerificationStatus.VALID and citation.doi and preliminary.verified_doi
+                and ReferenceResolver().doi_title_conflict(citation.title, preliminary.verified_title)):
+            candidate = {"title": preliminary.verified_title, "doi": preliminary.verified_doi,
+                         "source": evidence.get("source", "DOI metadata")}
+            result = decide_reference(citation, {**evidence, "is_uncertain": True, "ambiguous_candidates": [candidate]})
+            result.message = f"书目题名与 DOI 登记的题名明显不符（{preliminary.verified_title}）。请核对所引文章和 DOI。"
+            return PreparedReference(result, [])
         can_use_local = preliminary.evidence_status not in {
             "AMBIGUOUS", "RETRACTED", "RETRACTION_SUSPECTED",
         }

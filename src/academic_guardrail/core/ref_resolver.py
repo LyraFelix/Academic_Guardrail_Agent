@@ -67,6 +67,10 @@ def merge_candidate_evidence(first: Dict[str, Any], second: Dict[str, Any]) -> D
 class ReferenceResolver:
     """Evaluates and re-ranks retrieved paper candidates against target citation."""
 
+    def doi_title_conflict(self, cited_title: str | None, record_title: str | None) -> bool:
+        """An exact DOI can still be a typo pointing at a paper with a different title."""
+        return bool(cited_title and record_title and self._calc_hybrid_title_sim(cited_title, record_title) < 0.5)
+
     def _clean_tokens(self, text: str) -> List[str]:
         if not text:
             return []

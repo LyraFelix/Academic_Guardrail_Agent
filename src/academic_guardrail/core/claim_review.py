@@ -37,7 +37,8 @@ def build_review_packet(claim: str, passages: list[EvidencePassage],
         reference=reference.model_dump(mode="json") if reference else None,
         blocking_reasons=blocking, evidence=evidence,
         recommended_evidence_ids=[item.id for item in ranked[:5]],
-        rule_assessment=ClaimEvaluator(use_embeddings=False).assess_passages(claim, passages),
+        rule_assessment=ClaimEvaluator(use_embeddings=False).assess_passages(
+            claim, [passage for passage in passages if passage.source_kind != "LOCAL_TITLE"]),
         instructions=REVIEW_INSTRUCTIONS,
     )
 

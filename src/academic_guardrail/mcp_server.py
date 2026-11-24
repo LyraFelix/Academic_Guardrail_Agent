@@ -82,17 +82,16 @@ async def check_paper_retraction(doi: str, offline: bool = False) -> str:
 
 def _save_html(report, file_path: str, output_path: str) -> str:
     from pathlib import Path
-    from academic_guardrail.core.atomic_file import atomic_text_file
     from academic_guardrail.core.followup_report import new_html_path
-    from academic_guardrail.core.reporter import ReportGenerator
+    from academic_guardrail.core.reporter import ReportGenerator, write_static_report
     source = Path(file_path).resolve()
     destination = new_html_path(output_path or source.with_name(source.stem + "_audit_report.html"))
     if destination.is_symlink() or destination.resolve() == source:
         raise ValueError("请选择独立的 HTML 报告路径")
-    # A static report may be refreshed at the same path. Replacing the directory
-    # entry also protects an input that happens to share a hard link with it.
-    with atomic_text_file(destination, overwrite=True) as handle:
-        handle.write(ReportGenerator().generate_html(report))
+    try:
+        write_static_report(destination, ReportGenerator().generate_html(report))
+    except FileExistsError as exc:
+        raise ToolError(str(exc)) from exc
     return str(destination.resolve())
 
 
@@ -101,7 +100,7 @@ def _save_html(report, file_path: str, output_path: str) -> str:
 async def audit_document_claims(file_path: str, refs_dir: str = "", detail: str = "compact",
                                 output_html_path: str = "", offline: bool = False, client_review: bool = False,
                                 initial_scope: Literal["full_text", "abstract"] = "full_text") -> str:
-    """审查整篇稿件。.md/.docx 与本地参考文献目录需要逐处语义判断时，使用 client_review=True。
+    """审查整篇稿件。.md、.docx 或带文本层的 .pdf 与本地参考文献目录需要逐处语义判断时，使用 client_review=True。
 
     此时返回 prepare_manuscript_review 的 JSON 队列；客户端逐处读证据、保存判断后，使用
     generate_manuscript_review_report 输出一份完整 HTML。offline=True 仅使用本地材料。
@@ -134,7 +133,7 @@ async def audit_document_claims(file_path: str, refs_dir: str = "", detail: str 
         f"模式: {'离线' if report.offline else '在线'}；{format_counts(report)}；"
         f"通过: {report.passed_count}；提示: {report.notice_count}；警告: {report.warning_count}；高危: {report.danger_count}",
         "零引用意味着未识别到可核验条目；文本相似度不等于事实支持。",
-        "整稿逐处语义审查：对 .md/.docx 和本地 refs_dir 使用 prepare_manuscript_review，"
+        "整稿逐处语义审查：对 .md、.docx 或文本层 .pdf 和本地 refs_dir 使用 prepare_manuscript_review，"
         "用每处引用的 packet_id 调用 read_claim_evidence，使用 record_claim_review 保存判断，最后用 "
         "generate_manuscript_review_report 合并所有已审、待审及受阻项。可直接使用 review_manuscript_workflow 提示词。",
     ]
@@ -266,7 +265,7 @@ async def generate_claim_review_report(review_ids: list[str], output_path: str) 
 async def prepare_manuscript_review(file_path: str, refs_dir: str,
                                     initial_scope: Literal["full_text", "abstract"] = "full_text",
                                     offline: bool = True) -> dict:
-    """Start a whole .md/.docx audit with local reference files. Return one row per in-text occurrence.
+    """Audit a local Markdown, Word or text-layer PDF draft with reference files. Return one row per in-text occurrence.
 
     Read every PENDING row's packet from offset 0 with read_claim_evidence. Use record_claim_review,
     then generate_manuscript_review_report for one HTML. Keep NEEDS_CONFIRMATION rows for the author

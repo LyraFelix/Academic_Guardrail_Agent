@@ -205,4 +205,5 @@ class PaperRecord(BaseModel):
     doi: Optional[str] = None
     doi_candidates: List[str] = Field(default_factory=list)
     abstract_location: Optional[SourceLocation] = None
+    title_passage: Optional[EvidencePassage] = None  # Visible first-page title with an exact source span.
     passages: List[EvidencePassage] = Field(default_factory=list)
