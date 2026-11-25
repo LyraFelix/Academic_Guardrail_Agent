@@ -37,3 +37,8 @@ academic-guardrail-mcp = "academic_guardrail.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/academic_guardrail"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--ignore=scratch"]

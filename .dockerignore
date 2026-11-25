@@ -1,0 +1,9 @@
+# The Dockerfile installs only the package and its metadata.
+**
+!Dockerfile
+!pyproject.toml
+!README.md
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
