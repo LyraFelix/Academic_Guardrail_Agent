@@ -102,9 +102,12 @@ async def test_premarker_html_refresh_preserves_manuscript_review_reports(tmp_pa
     draft = tmp_path / "draft.md"
     draft.write_text("A draft.", encoding="utf-8")
     older = tmp_path / "old.html"
-    await mcp_server.generate_audit_html_report(str(draft), output_path=str(older), offline=True)
     marker = "<!-- Academic Guardrail static audit report -->\n"
-    older.write_text(older.read_text(encoding="utf-8").replace(marker, ""), encoding="utf-8")
+    # Capture the actual pre-marker layout, independently of the current renderer.
+    older.write_text('<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="UTF-8">\n'
+                     '<title>引用核查报告 · draft.md</title></head><body>'
+                     '<p class="muted">服务端 · 离线</p><p class="scope">核查范围</p></body></html>',
+                     encoding="utf-8")
     await mcp_server.generate_audit_html_report(str(draft), output_path=str(older), offline=True)
     assert marker in older.read_text(encoding="utf-8")
 
