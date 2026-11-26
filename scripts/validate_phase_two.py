@@ -58,7 +58,7 @@ class ResourceCheck(HTMLParser):
         attributes = dict(attrs)
         assert not any(key in attributes for key in ("src", "srcset", "poster", "action"))
         if "href" in attributes:
-            assert tag == "a" and attributes["href"].startswith("https://doi.org/")
+            assert tag == "a" and attributes["href"].startswith(("#", "https://doi.org/"))
 
 
 async def validate(destination: Path):
