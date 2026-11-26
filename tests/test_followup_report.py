@@ -146,6 +146,17 @@ def test_duplicate_requested_ids_and_parent_child_pair_render_once(saved_chain):
         assert chains[0]["after"]["record"]["review_id"] == child
 
 
+def test_followup_report_masthead_counts_unique_saved_judgments_across_branches(saved_chain):
+    case = saved_chain
+    child = case["child"]
+    alternative = case["store"].record(child.packet_id, _judgment(child, "UNCERTAIN"), case["child_context"].packet_sha256)
+    chains = build_review_chains(case["store"], [case["after"]["review_id"], alternative["review_id"]])
+    document = generate_review_html(chains)
+    assert "<dt>审查链</dt><dd>2</dd>" in document
+    assert "<dt>已保存判断</dt><dd>3</dd>" in document
+    assert "<dt>追补后判断</dt><dd>2</dd>" in document
+
+
 @pytest.mark.parametrize("review_ids", [[], [""], ["  "], [None], "a" * 32, [str(i) for i in range(51)]])
 def test_empty_invalid_or_over_limit_selection_is_rejected_before_loading(tmp_path, review_ids):
     with pytest.raises(ValueError):
@@ -298,7 +309,9 @@ def test_all_imported_text_is_escaped_and_no_active_or_remote_assets(saved_chain
     parsed = _Tags()
     parsed.feed(document)
     assert not {tag for tag, _ in parsed.tags} & {"script", "link", "img", "iframe", "object", "embed"}
-    assert not any(name in attrs for _, attrs in parsed.tags for name in ("src", "href", "onerror", "onclick"))
+    assert not any(name in attrs for _, attrs in parsed.tags for name in ("src", "onerror", "onclick"))
+    assert [(tag, attrs["href"]) for tag, attrs in parsed.tags if "href" in attrs] == [("a", "#report-top")]
+    assert sum(attrs.get("id") == "report-top" for _, attrs in parsed.tags) == 1
     csp = next(attrs["content"] for tag, attrs in parsed.tags if tag == "meta" and attrs.get("http-equiv") == "Content-Security-Policy")
     assert "default-src 'none'" in csp
     assert "script-src 'unsafe-inline'" not in csp

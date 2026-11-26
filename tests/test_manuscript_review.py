@@ -200,6 +200,7 @@ async def test_changed_files_keep_history_and_block_new_judgments(draft, tmp_pat
     assert (report["historical_count"], report["reviewed_count"], report["current_conclusion_counts"]["SUPPORTED"]) == (1, 0, 0)
     html = (tmp_path / "historical.html").read_text(encoding="utf-8")
     assert "data-review-outcome='HISTORICAL'" in html and "data-review-outcome='SUPPORTED'" not in html
+    assert 'aria-label="01 · 待重审"' in html and 'aria-label="01 · 支持"' not in html
     assert 'value="HISTORICAL"' in html and saved["quotes"][0]["quote"] in html
 
 

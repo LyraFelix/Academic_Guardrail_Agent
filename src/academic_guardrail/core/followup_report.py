@@ -3,21 +3,22 @@
 from datetime import datetime, timezone
 import html
 import json
+import ntpath
 from pathlib import Path
 
 from academic_guardrail.core.atomic_file import atomic_text_file
 from academic_guardrail.core.claim_review import declared_evidence_ids
 from academic_guardrail.core.followup_models import LocalReviewContext
 from academic_guardrail.core.models import SourceLocation
-from academic_guardrail.core.reporter import CSS, RETRACTION_LABELS
+from academic_guardrail.core.report_layout import BACK_TO_TOP, REPORT_CSS, ReportMark, report_masthead
+from academic_guardrail.core.reporter import RETRACTION_LABELS
 from academic_guardrail.core.result_formatter import format_location
 from academic_guardrail.core.review_store import ReviewStore, content_digest
 
 
 BOUNDARY = (
-    "结论来自客户端模型；服务端只核对保存的记录、证据链接和逐字引文，未认证语义判断。"
-    "标签变化、检索命中或引文有效都不代表缺口已经解决，也不代表结论正确。"
-    "审阅范围按客户端声明保存，不等于观察到模型实际阅读了全部证据。"
+    "客户端提交语义判断，服务端核对保存的记录、证据链接和逐字引文，未认证语义判断。"
+    "审阅范围取自客户端声明。遇到标签变化或检索命中，请对照原文判断证据是否回答了问题。"
 )
 SOURCE_LABELS = {
     "CURRENT": "当前文件字节与记录时快照一致；仅表示文件一致性。",
@@ -30,6 +31,7 @@ CONCLUSION_LABELS = {
     "SUPPORTED": "支持", "CONTRADICTED": "矛盾",
     "NOT_ENOUGH_EVIDENCE": "证据不足", "UNCERTAIN": "不确定",
 }
+CONCLUSION_TONES = {"SUPPORTED": "pass", "CONTRADICTED": "danger", "NOT_ENOUGH_EVIDENCE": "warning", "UNCERTAIN": "notice"}
 RETRIEVAL_LABELS = {
     "ADDED": "已追加候选证据；仍需客户端判断它是否回答了缺口。",
     "NO_MATCH": "本次有限字面检索未命中；不能据此证明论文中没有相关证据。",
@@ -37,25 +39,75 @@ RETRIEVAL_LABELS = {
     "NOT_REQUESTED": "尚未请求追补检索。",
 }
 EXTRA_CSS = """
-.chain { margin:28px 0; background:var(--panel); border:1px solid var(--line);
-  border-radius:10px; padding:24px; }
-.stages { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));
-  gap:18px; margin-top:20px; }
-.stage { min-width:0; border:1px solid var(--line); border-radius:8px; padding:18px; }
-.stage h3 { margin-bottom:12px; } h4 { margin:20px 0 6px; }
-.stage > .badge { display:block; font-size:1.05rem; font-weight:600; padding:8px 10px;
-  background:var(--bg); }
-.status { padding:12px 16px; border-left:4px solid #567da2; background:var(--bg); }
-.status.warning { border-left-color:#b27000; }
-.boundary { border:2px solid #567da2; padding:16px; border-radius:8px; }
-.stage dl { grid-template-columns:115px 1fr; font-size:.92rem; }
-.quoted { margin:12px 0; } .quoted p { font-size:.9rem; }
-.source-meta { font-size:.93rem; } pre { white-space:pre-wrap; overflow-wrap:anywhere;
-  font-size:.8rem; padding:12px; background:var(--bg); }
-code { overflow-wrap:anywhere; } .findings { padding-left:22px; }
-@media(max-width:600px) { .chain { padding:16px; } .stage dl { grid-template-columns:1fr; } }
-@media print { .stages { display:block; } .stage { margin:12px 0; }
-  .chain { break-inside:auto; } details[open] { break-inside:auto; } }
+.review-rail p { font-size:.87rem; line-height:1.75; color:var(--muted); }
+.review-rail p + p { margin-top:1.1rem; }
+.review-chain > .item-head { display:block; }
+.review-chain .claim-heading { font-size:clamp(1.3rem, 2.6vw, 2rem); line-height:1.4; margin:.35rem 0 1rem; }
+.review-track, .verdict-ledger { display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:0; margin:1rem 0; border-block:1px solid var(--line); }
+.review-track > div, .verdict-ledger > div { padding:.65rem .85rem; }
+.review-track > div + div, .verdict-ledger > div + div { border-inline-start:1px solid var(--line); }
+.review-track dt, .verdict-ledger dt { font-size:.8rem; color:var(--muted); }
+.review-track dd, .verdict-ledger dd { margin:.2rem 0 0; font-weight:650; }
+.review-source { margin:.85rem 0; }
+.review-status { color:var(--muted); font-size:.88rem; }
+.review-status.attention { border-inline-start:3px solid var(--accent); padding-inline-start:.7rem; color:var(--ink); }
+.review-status code, .review-code { font-family:ui-monospace,monospace; font-size:.75em; overflow-wrap:anywhere; }
+.review-stage { padding:1.3rem 0 .35rem; border-top:1px solid var(--line); }
+.stage-heading, .verdict-heading { display:flex; align-items:baseline; gap:.6rem; flex-wrap:wrap; }
+.stage-heading > *, .verdict-heading > * { margin:0; }
+.stage-label { font-size:.86rem; margin:1rem 0 .4rem; color:var(--muted); }
+.review-rationale { line-height:1.7; white-space:pre-wrap; }
+.review-fields { display:grid; grid-template-columns:minmax(6rem,11rem) minmax(0,1fr);
+  gap:.32rem .85rem; margin:.6rem 0; font-size:.9rem; }
+.review-fields dt { color:var(--muted); }
+.review-fields dd { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.review-quote { margin:.8rem 0 1rem; }
+.review-quote figcaption { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .8rem;
+  margin-top:.35rem; color:var(--muted); font-size:.8rem; }
+.review-quote .quote-coordinate { margin:0; padding:0; border:0; font-size:inherit; }
+.quote-coordinate summary { padding:0; font:inherit; color:inherit; }
+.quote-coordinate p { margin:.3rem 0; }
+.review-gaps { padding-inline-start:1.5rem; }
+.review-gaps li + li { margin-top:.8rem; }
+.review-record pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:.8rem;
+  background:var(--soft); font-size:.78rem; }
+.verdict-ledger { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.verdict-ledger > div { position:relative; padding-block:.65rem; }
+.verdict-ledger dt { color:inherit; font-weight:600; }
+.verdict-ledger dd { font:600 1.45rem/1.2 var(--serif); font-variant-numeric:tabular-nums; }
+.verdict-ledger .verdict-empty { color:var(--muted); }
+.verdict-ledger .verdict-empty dt { font-weight:400; }
+.manuscript-summary { padding-bottom:1.25rem; margin-bottom:1.5rem; border-bottom:1px solid var(--line); }
+.manuscript-counts { display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .9rem; margin:.6rem 0 .85rem; }
+.manuscript-counts h3 { margin:0; font:650 .9rem/1.5 var(--sans); }
+.manuscript-summary .review-choice { border:0; padding:0; background:none; color:inherit; font:inherit; }
+.manuscript-summary .review-choice:disabled { opacity:1; cursor:default; }
+.manuscript-summary .review-choice:enabled { text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:.18em; }
+.verdict-ledger .review-choice:enabled::after { content:""; position:absolute; inset:0; }
+.verdict-ledger .review-choice:active { transform:none; }
+.verdict-ledger > div:has(.review-choice:enabled:hover) { background:var(--soft); }
+.verdict-ledger .review-choice:focus-visible { outline:none; }
+.verdict-ledger .review-choice:focus-visible::after { outline:2px solid currentColor; outline-offset:-2px; }
+.occurrence-review { margin:1.1rem 0; }
+.review-state-list { list-style:none; display:flex; flex-wrap:wrap; gap:.35rem 1rem;
+  margin:0; padding:0; font-size:.88rem; }
+.review-state-list li { margin:0; }
+.review-state-list strong { margin-inline-start:.35rem; font-variant-numeric:tabular-nums; }
+@media (max-width:620px) {
+  .review-track > div, .verdict-ledger > div { padding:.5rem .3rem; }
+  .review-fields { grid-template-columns:1fr; gap:.08rem; }
+  .review-fields dd { margin-bottom:.4rem; }
+}
+@media print {
+  .report-nav.review-rail { display:block !important; margin:0 0 1rem; }
+  .review-rail p + p { margin-top:.25rem; }
+  .review-snapshot:not([open]) { display:none; }
+  .manuscript-summary .review-choice:enabled { text-decoration:none; }
+  .review-chain, .review-stage { break-inside:auto; }
+  .stage-heading, .verdict-heading, .stage-label { break-after:avoid; }
+  .review-quote { break-inside:avoid; }
+}
 """
 
 
@@ -191,35 +243,36 @@ def _escape(value) -> str:
 
 
 def _fields(items) -> str:
-    return "<dl>" + "".join(f"<dt>{_escape(label)}</dt><dd>{_escape(value)}</dd>"
-                             for label, value in items) + "</dl>"
+    return "<dl class='review-fields'>" + "".join(
+        f"<dt>{_escape(label)}</dt><dd>{_escape(value)}</dd>" for label, value in items
+    ) + "</dl>"
 
 
-def _json_details(title: str, value) -> str:
-    return (f"<details><summary>{_escape(title)}</summary><pre>"
+def _json_details(title: str, value, *, full_snapshot: bool = False) -> str:
+    classes = "review-record review-snapshot" if full_snapshot else "review-record"
+    return (f"<details class='{classes}'><summary>{_escape(title)}</summary><pre>"
             f"{_escape(json.dumps(value, ensure_ascii=False, indent=2))}</pre></details>")
 
 
 def _gap_html(gaps: list[dict]) -> str:
     if not gaps:
-        return "<p>客户端未列出缺失证据；这不证明不存在证据缺口。</p>"
-    return "<ol>" + "".join("<li>" + _fields([
-        ("缺口类型", gap.get("kind")), ("原断言部分", gap.get("claim_part")),
-        ("需要回答的问题", gap.get("question")),
-        ("客户端建议检索词", " · ".join(gap.get("search_terms", []))),
-    ]) + "</li>" for gap in gaps) + "</ol>"
+        return "<p class='muted'>客户端未列出缺失证据，此栏仅反映提交记录。</p>"
+    return "<ol class='review-gaps'>" + "".join(
+        f"<li><strong>{_escape(gap.get('question'))}</strong>" + _fields([
+            ("原断言部分", gap.get("claim_part")), ("缺口类型", gap.get("kind")),
+            ("建议检索词", " · ".join(gap.get("search_terms", []))),
+        ]) + "</li>" for gap in gaps
+    ) + "</ol>"
 
 
 def _source_status_html(snapshot: dict, source_state: str) -> str:
     context = snapshot["context"]
     if context is None:
-        return ("<p class='status warning'>UNKNOWN · 旧记录没有本地源文件快照："
-                "无法检查当前文件一致性或确认所读文本覆盖全文。"
-                "记录中的引用元数据核验状态单独保留。</p>")
-    warning = "" if source_state == "CURRENT" else " warning"
-    return (f"<p class='status{warning}'><strong>{_escape(source_state)}</strong> · "
-            f"{_escape(SOURCE_LABELS.get(source_state, SOURCE_LABELS['UNKNOWN']))}</p>"
-            f"<p class='muted'>本地源文件：{_escape(context.source.path)}</p>")
+        return ("<p class='review-status attention'><strong>文件状态未知</strong> · <code>UNKNOWN</code><br>"
+                "旧记录没有本地源文件快照，当前无法核对文件版本与全文覆盖范围。</p>")
+    warning = "" if source_state == "CURRENT" else " attention"
+    return (f"<p class='review-status{warning}'><strong>本地原文</strong> · <code>{_escape(source_state)}</code><br>"
+            f"{_escape(SOURCE_LABELS.get(source_state, SOURCE_LABELS['UNKNOWN']))}</p>")
 
 
 def _metadata_html(snapshot: dict, checked_at: str) -> str:
@@ -229,19 +282,21 @@ def _metadata_html(snapshot: dict, checked_at: str) -> str:
     title = reference.get("verified_title") or citation.get("title")
     doi = reference.get("verified_doi") or citation.get("doi")
     retraction = reference.get("retraction_status", "NOT_CHECKED")
-    parts = ["<section class='source-meta'><h3>引用元数据与本地来源</h3>", _fields([
-        ("标题", title), ("DOI / 标识符", doi),
-        ("记录时引用状态", packet.reference_status),
+    parts = ["<div class='review-source'>"]
+    if title:
+        parts.append(f"<p><strong>引用文献</strong> · {_escape(title)}</p>")
+    if retraction in {"CONFIRMED", "SUSPECTED"}:
+        parts.append(f"<p class='review-status attention'><strong>撤稿检查</strong> · "
+                     f"{_escape(RETRACTION_LABELS[retraction])} <code>{_escape(retraction)}</code></p>")
+    parts.append("<details><summary>引用元数据与本地来源</summary>" + _fields([
+        ("标题", title), ("DOI / 标识符", doi), ("记录时引用状态", packet.reference_status),
         ("记录时撤稿检查", f"{retraction} · {RETRACTION_LABELS.get(retraction, '未知状态')}"),
-    ])]
-    parts.append("<p class='muted'>以上是记录时的引用与来源信息，与客户端的语义结论分开。"
-                 "本地匹配不等于出版社身份认证；本报告未联网重新核验身份或撤稿情况。"
-                 "未发现撤稿记录不等于确认从未撤稿。</p>")
-    parts.append("<details><summary>引用信息、来源快照与核验范围详情</summary>" + _fields([
         ("引用原文", citation.get("raw_text")), ("作者", "、".join(citation.get("authors", [])) or None),
         ("年份 / 期刊会议", f"{citation.get('year') or '未知'} / {citation.get('venue') or '未知'}"),
         ("记录时核验范围", reference.get("verification_scope")), ("撤稿说明", reference.get("retraction_info")),
     ]))
+    parts.append("<p class='muted'>这些字段来自记录时的文献核查。本地匹配、出版者身份与撤稿检查的依据"
+                 "请见核验范围及来源。导出时未联网更新这些记录。</p>")
     if context is not None:
         source = context.source
         parts.append(_fields([
@@ -251,30 +306,29 @@ def _metadata_html(snapshot: dict, checked_at: str) -> str:
             ("文件状态检查时间", checked_at),
             ("初始证据范围", "摘要（abstract）" if context.initial_scope == "abstract" else "全文（full_text，受已保存证据包范围限制）"),
         ]))
-    parts.append("</details>")
     if reference.get("sources"):
         parts.append(_json_details("记录时的元数据 / 撤稿信息来源", reference["sources"]))
-    parts.append("</section>")
+    parts.append("</details></div>")
     return "\n".join(parts)
 
 
 def _lookup_html(context: LocalReviewContext | None) -> str:
     if context is None:
-        return "<p>无本地追补上下文；检索范围、命中数与新增证据数未知。</p>"
+        return "<p class='muted'>没有保存本地追补上下文，检索范围、命中数与新增证据数未知。</p>"
     if context.round == 0:
-        return "<p>保存这份初次判断时，尚未请求本地追补检索（NOT_REQUESTED）。</p>"
-    parts = [_gap_html([context.gap.model_dump(mode="json")]) if context.gap else "",
-             _fields([
-                 ("检索状态", f"{context.retrieval_status} · {RETRIEVAL_LABELS.get(context.retrieval_status, '未知')}"),
+        return "<p class='muted'>保存初次判断时尚未请求本地追补检索（NOT_REQUESTED）。</p>"
+    parts = [f"<p><strong>{_escape(RETRIEVAL_LABELS.get(context.retrieval_status, '未知检索状态'))}</strong></p>",
+             f"<p>命中段落 / 已检索段落 · {context.matched_passages} / {context.total_passages}"
+             f"　新增证据单元 · {len(context.added_evidence_ids)}</p>",
+             "<details><summary>检索问题、查询词及命中范围</summary>",
+             _gap_html([context.gap.model_dump(mode="json")]) if context.gap else "", _fields([
+                 ("检索状态", context.retrieval_status),
                  ("实际查询词", " · ".join(context.query_terms) or "无"),
                  ("检索范围", context.search_scope),
-                 ("返回命中段落 / 已检索段落", f"{context.matched_passages} / {context.total_passages}"),
-                 ("新增证据单元数", len(context.added_evidence_ids)),
                  ("新增证据 ID", " · ".join(context.added_evidence_ids) or "无"),
              ]),
-             "<p class='muted'>检索限于同一本地论文的正文（排除参考文献部分）。"
-             "返回命中段落数不包含随同保留的相邻上下文；新增证据单元按追加的句子计数。"
-             "检索命中仅表示候选文本，不代表问题已经得到回答。</p>"]
+             "<p class='muted'>检索限于同一本地论文的正文，排除参考文献部分。"
+             "命中段落单独计数，随同保留的上下文另计。新增证据单元按追加的句子计数。</p></details>"]
     return "\n".join(parts)
 
 
@@ -283,35 +337,54 @@ def review_quotes_html(record: dict) -> str:
     parts = []
     for quote in record.get("quotes", []):
         location = SourceLocation.model_validate(quote["location"]) if quote.get("location") else None
-        parts.append(f"<div class='quoted'><p>{_escape(quote.get('evidence_id'))} · "
-                     f"{_escape(quote.get('source_kind'))}</p><blockquote>{_escape(quote.get('quote'))}</blockquote>"
-                     f"<p>{_escape(format_location(location))}</p></div>")
-    return "\n".join(parts) or "<p>没有提交逐字引文。</p>"
+        if location is None:
+            coordinate = _escape(format_location(None))
+        else:
+            short_location = location.model_copy(update={"file_path": ntpath.basename(location.file_path)})
+            coordinate = (f"<details class='quote-coordinate'><summary>{_escape(format_location(short_location))}</summary>"
+                          f"<p>完整来源路径 · <code>{_escape(location.file_path)}</code></p></details>")
+        parts.append(f"<figure class='quoted review-quote'><blockquote class='evidence-quote'>{_escape(quote.get('quote'))}"
+                     f"</blockquote><figcaption><span>证据 <code>{_escape(quote.get('evidence_id'))}</code> · "
+                     f"{_escape(quote.get('source_kind'))}</span>{coordinate}</figcaption></figure>")
+    return "\n".join(parts) or "<p class='muted'>没有提交逐字引文。</p>"
 
 
-def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool = True) -> str:
+def conclusion_tag(conclusion: str) -> str:
+    tone = CONCLUSION_TONES.get(conclusion, "neutral")
+    return f"<span class='tag' data-tone='{tone}'>{_escape(CONCLUSION_LABELS.get(conclusion, conclusion))}</span>"
+
+
+def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool = True, heading_level: int = 3) -> str:
     record, packet, context = snapshot["record"], snapshot["packet"], snapshot["context"]
     judgment = record["judgment"]
     conclusion = judgment["conclusion"]
     reviewed = declared_evidence_ids(judgment["reviewed_evidence_ids"], {item.id for item in packet.evidence})
-    evidence_scope = "未知；未记录本地范围"
+    evidence_scope = "未知，未记录本地范围"
     if context is not None:
         evidence_scope = "摘要" if context.initial_scope == "abstract" else "全文（以保存包为限）"
         if context.round == 1:
             evidence_scope += " + 一次本地追补"
-    parts = [f"<section class='stage'><h3>{_escape(heading)}</h3>",
-             f"<p class='badge'>客户端判断：{_escape(CONCLUSION_LABELS.get(conclusion, '未知'))}</p>",
-             _fields([
-                 ("审查记录 ID", record.get("review_id")), ("证据包 ID", packet.packet_id),
-                 ("客户端模型", judgment.get("client_model")), ("记录时间（UTC）", record.get("recorded_utc")),
-                 ("证据范围", evidence_scope),
-                 ("声明审阅 / 包内证据", f"{len(reviewed)} / {len(packet.evidence)}"),
-             ]), "<h4>客户端判断理由</h4>", f"<p>{_escape(judgment.get('rationale'))}</p>",
-             "<h4>逐字引文与坐标</h4>"]
-    parts.append(review_quotes_html(record))
-    parts.append("<p class='muted'>引文的字面链接已由记录读取过程核对；它是否支持该判断仍需人工阅读。</p>")
-    parts.append("<h4>客户端列出的缺失证据</h4>" + _gap_html(judgment.get("missing_evidence", [])))
-    parts.append("<h4>本地检索与证据增量</h4>" + _lookup_html(context))
+    heading_tag, subheading = f"h{heading_level}", f"h{heading_level + 1}"
+    parts = [f"<section class='review-stage'><div class='stage-heading'><{heading_tag}>{_escape(heading)}</{heading_tag}>"
+             f"{conclusion_tag(conclusion)} <code class='review-code'>{_escape(conclusion)}</code></div>",
+             f"<p class='review-status'>客户端 · {_escape(judgment.get('client_model'))}　"
+             f"声明审阅 / 包内证据 · {len(reviewed)} / {len(packet.evidence)}</p>",
+             f"<p class='review-rationale'>{_escape(judgment.get('rationale'))}</p>",
+             f"<{subheading} class='stage-label'>逐字引文与坐标</{subheading}>", review_quotes_html(record)]
+    gaps = judgment.get("missing_evidence", [])
+    if gaps:
+        parts.append(f"<{subheading} class='stage-label'>客户端列出的缺失证据</{subheading}>" + _gap_html(gaps))
+    if context and context.round == 1:
+        parts.append(f"<{subheading} class='stage-label'>本地检索与证据增量</{subheading}>" + _lookup_html(context))
+    parts.append("<details><summary>审查范围、时间与记录编号</summary>" + _fields([
+        ("证据范围", evidence_scope), ("记录时间（UTC）", record.get("recorded_utc")),
+        ("审查记录 ID", record.get("review_id")), ("证据包 ID", packet.packet_id),
+    ]))
+    if not gaps:
+        parts.append(_gap_html([]))
+    if context is None or context.round == 0:
+        parts.append(_lookup_html(context))
+    parts.append("</details>")
     parts.append("<details><summary>客户端逐项检查与断言分解</summary>")
     labels = {"subject": "对象", "relation": "关系", "numbers": "数值", "scope": "适用范围", "counterevidence": "相反证据"}
     parts.append(_fields([(labels.get(key, key), value) for key, value in judgment.get("checks", {}).items()]))
@@ -321,7 +394,7 @@ def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool 
             ("引用的证据 ID", " · ".join(finding.get("evidence_ids", []))), ("理由", finding.get("reason")),
         ]))
     if judgment.get("suggested_revision"):
-        parts.append("<h4>客户端改写建议（语义未认证）</h4>" + _fields([
+        parts.append(f"<{subheading} class='stage-label'>客户端改写建议（语义未认证）</{subheading}>" + _fields([
             ("建议文本", judgment["suggested_revision"].get("text")),
             ("理由", judgment["suggested_revision"].get("reason")),
             ("证据 ID", " · ".join(judgment["suggested_revision"].get("evidence_ids", []))),
@@ -331,7 +404,7 @@ def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool 
         parts.append(_json_details("完整记录、证据包与本地上下文快照", {
             "record": record, "packet": packet.model_dump(mode="json"),
             "local_context": context.model_dump(mode="json") if context else None,
-        }))
+        }, full_snapshot=True))
     parts.append("</section>")
     return "\n".join(parts)
 
@@ -343,32 +416,41 @@ def generate_review_html(chains: list[dict]) -> str:
     cards = []
     for index, chain in enumerate(chains, 1):
         before, after = chain["before"], chain["after"]
-        cards.append(f"<article class='chain'><h2>审查链 {index}</h2><h3>原始断言</h3>"
-                     f"<blockquote>{_escape(before['packet'].claim)}</blockquote>")
+        cards.append(f"<article class='report-item review-chain'><header class='item-head'>"
+                     f"<p class='item-kicker'>审查链 {index} · 原始断言</p>"
+                     f"<h2 class='claim-heading'>{_escape(before['packet'].claim)}</h2></header>")
         cards.append(_source_status_html(before, chain["source_status"]))
+        cards.append(_metadata_html(before, chain["source_status_checked_utc"]))
         if after:
-            cards.append("<p>下方展示同一原始断言的初次审查与一次本地追补后的判断。"
-                         "结论变化不自动记为改进；请对照新增证据与理由阅读。</p>")
+            cards.append("<dl class='review-track' aria-label='两次客户端判断'>"
+                         "<div><dt>初次审查</dt><dd>" + conclusion_tag(before["record"]["judgment"]["conclusion"]) +
+                         "</dd></div><div><dt>追补后审查</dt><dd>" + conclusion_tag(after["record"]["judgment"]["conclusion"]) +
+                         "</dd></div></dl>")
         else:
-            cards.append("<p>本链仅包含所选记录；没有选择已记录的追补后判断。</p>")
-        cards.append("<div class='stages'>" + render_review_stage(before, "初次审查" if before["context"] else "独立历史审查"))
+            cards.append("<p class='muted'>所选记录仅含初次判断。</p>")
+        cards.append(render_review_stage(before, "初次审查" if before["context"] else "独立历史审查"))
         if after:
             cards.append(render_review_stage(after, "追补后审查"))
-        cards.append("</div>" + _metadata_html(before, chain["source_status_checked_utc"]) + "</article>")
-    records = sum(2 if chain["after"] else 1 for chain in chains)
+        cards.append("</article>")
+    records = {stage["record"]["review_id"] for chain in chains for stage in (chain["before"], chain["after"]) if stage}
+    metrics = (("审查链", len(chains)), ("已保存判断", len(records)),
+               ("追补后判断", sum(chain["after"] is not None for chain in chains)))
+    marks = [ReportMark(f"{i:02d}", "已追补" if chain["after"] else "初次审查", "notice", preview=chain["before"]["packet"].claim)
+             for i, chain in enumerate(chains, 1)]
+    masthead = report_masthead("断言审查与证据追补", kind="断言审查报告", metrics=metrics,
+                              marks=marks, map_name="审查链星图")
     return f'''<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>本地证据追补与断言审查报告</title><style>{CSS}{EXTRA_CSS}</style></head>
-<body><main><header><div><h1>本地证据追补与断言审查报告</h1>
-<p>{len(chains)} 条审查链 · {records} 个记录快照</p></div></header>
-<p class="boundary">{BOUNDARY}</p>
-<p class="muted">报告根据所选审查记录生成，并保留对应的初次判断。
-源文件状态反映报告生成时的一次检查；保存的报告不会随文件更新。</p>
-{''.join(cards)}
-<footer>Academic Guardrail · 样式全部内嵌，无远程资源或脚本。展开详情可读取完整保存快照。</footer>
-</main></body></html>'''
+<title>本地证据追补与断言审查报告</title><style>{REPORT_CSS}{EXTRA_CSS}</style></head>
+<body><main class="report-shell">{masthead}
+<div class="report-grid"><aside class="report-nav review-rail" aria-labelledby="review-scope">
+<h2 id="review-scope">审查范围</h2><p>{BOUNDARY}</p>
+<p>报告保留所选判断及其初次记录。源文件状态以导出时的检查为准。</p>
+</aside><div class="report-content">{''.join(cards)}</div></div>
+<footer class="report-footer">Academic Guardrail · 本地证据追补与断言审查报告</footer>
+{BACK_TO_TOP}</main></body></html>'''
 
 
 def new_html_path(output_path: str | Path) -> Path:

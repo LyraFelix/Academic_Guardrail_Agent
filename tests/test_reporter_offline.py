@@ -1,6 +1,8 @@
 """Reports must remain useful and safe when opened without a network."""
 
 from html.parser import HTMLParser
+from base64 import b64encode
+from hashlib import sha256
 from types import SimpleNamespace
 
 from academic_guardrail.core.models import (
@@ -33,14 +35,30 @@ def make_report():
 
 def test_html_has_no_active_external_resources():
     content = ReportGenerator().generate_html(make_report())
-    for tag, attrs in Tags(content).tags:
+    tags = Tags(content).tags
+    ids = [attrs["id"] for _, attrs in tags if "id" in attrs]
+    assert len(ids) == len(set(ids))
+    for tag, attrs in tags:
         assert not any(key in attrs for key in ("src", "srcset", "poster", "data", "action"))
         if "href" in attrs:
-            assert tag == "a" and attrs["href"].startswith("https://doi.org/")
+            assert tag == "a"
+            if attrs["href"].startswith("#"):
+                assert attrs["href"][1:] in ids
+                continue
+            assert attrs["href"].startswith("https://doi.org/")
             assert attrs.get("rel") == "noopener noreferrer"
     for marker in ("@import", "url(", "fetch(", "XMLHttpRequest", "cdn.", "fonts.googleapis"):
         assert marker not in content
     assert "50K" not in content and "KaTeX" not in content
+
+
+def test_report_policy_accepts_only_its_packaged_filter_script():
+    content = ReportGenerator().generate_html(make_report())
+    script = content.split("<script>", 1)[1].split("</script>", 1)[0]
+    digest = b64encode(sha256(script.encode("utf-8")).digest()).decode("ascii")
+    policy = next(attrs["content"] for tag, attrs in Tags(content).tags
+                  if tag == "meta" and attrs.get("http-equiv") == "Content-Security-Policy")
+    assert f"script-src 'sha256-{digest}'" in policy.split("; ")
 
 
 def test_zero_citations_is_not_a_success_claim():
@@ -50,6 +68,26 @@ def test_zero_citations_is_not_a_success_claim():
         assert "未提取到引用" in content
         assert "优秀" not in content
         assert "不代表" in content
+    tags = Tags(ReportGenerator().generate_html(report)).tags
+    assert not any("data-sky-link" in attrs for _, attrs in tags)
+
+
+def test_orbit_navigation_keeps_late_alerts_and_every_detail_row():
+    report = make_report()
+    original = report.results[0]
+    report.results = [original] * 65 + [original.model_copy(update={"risk_level": RiskLevel.DANGER})]
+    content = ReportGenerator().generate_html(report)
+    tags = Tags(content).tags
+    stars = [attrs for tag, attrs in tags if tag == "a" and "sky-node" in attrs.get("class", "").split()]
+    targets = {attrs["id"] for tag, attrs in tags if tag == "article"}
+    assert targets == {f"record-{i}" for i in range(1, 67)}
+    assert len(stars) == len({star["href"] for star in stars}) == 52
+    assert "52 / 66" in content and all(star["href"][1:] in targets for star in stars)
+    alert, = (star for star in stars if star["data-tone"] == "danger")
+    assert alert["href"] == "#record-66" and "高风险" in alert["aria-label"]
+    back, = (attrs for tag, attrs in tags if tag == "a" and attrs.get("aria-label") == "回到顶部")
+    assert back["href"] == "#report-top" and back["draggable"] == "false"
+    assert any(attrs.get("id") == "report-top" and attrs.get("tabindex") == "-1" for _, attrs in tags)
 
 
 def test_all_untrusted_html_fields_are_escaped():

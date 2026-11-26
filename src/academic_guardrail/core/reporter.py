@@ -1,6 +1,9 @@
 """Self-contained reports. Imported data is escaped at the output boundary."""
 
 import html
+from base64 import b64encode
+from hashlib import sha256
+from importlib.resources import files
 import ntpath
 import re
 import stat
@@ -8,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from academic_guardrail.core.models import DocumentAuditReport, RiskLevel
+from academic_guardrail.core.report_layout import BACK_TO_TOP, REPORT_CSS, ReportMark, report_masthead
 from academic_guardrail.core.atomic_file import atomic_text_file
 from academic_guardrail.core.result_formatter import format_counts, format_diagnostic, format_location
 
@@ -25,76 +29,11 @@ RETRACTION_LABELS = {
     "NO_RECORD": "本次查询未发现撤稿记录", "NOT_CHECKED": "未完成撤稿检查",
 }
 
-# Inline assets keep saved reports independent of servers and build tools.
-CSS = """
-:root { color-scheme:light; --bg:#f3f5f8; --panel:#fff; --ink:#182536;
-  --muted:#506074; --line:#d7dee7; --link:#1459a3; }
-:root.dark { color-scheme:dark; --bg:#111923; --panel:#1c2836; --ink:#edf3fa;
-  --muted:#b4c2d3; --line:#46576a; --link:#8ec5ff; }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--ink);
-  font:16px/1.65 system-ui,sans-serif; overflow-wrap:anywhere; }
-main { max-width:1060px; margin:auto; padding:32px 20px; }
-h1 { font-size:1.8rem; margin:0; } h2 { font-size:1.2rem; }
-h3 { font-size:1.05rem; margin:.2em 0; }
-p { margin:.5em 0; } a { color:var(--link); }
-button,input,select { font:inherit; color:var(--ink); background:var(--panel);
-  border:1px solid var(--line); border-radius:6px; padding:8px 12px; }
-button { cursor:pointer; } :focus-visible { outline:3px solid var(--link); }
-header,.controls { display:flex; gap:16px; flex-wrap:wrap; align-items:center; }
-header { justify-content:space-between; } label { display:flex; gap:8px; align-items:center; }
-input { width:min(330px,65vw); } .muted,footer { color:var(--muted); }
-.scope,.empty { border:1px solid var(--line); border-radius:8px; padding:16px; }
-.summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px; margin:24px 0; }
-.summary div,.citation-card { background:var(--panel); border:1px solid var(--line);
-  border-radius:8px; padding:16px; }
-.summary strong { display:block; font-size:1.6rem; }
-.citation-card { margin:16px 0; border-left:5px solid #567da2; }
-.citation-card[data-risk=pass] { border-left-color:#278255; }
-.citation-card[data-risk=warning] { border-left-color:#ba790a; }
-.citation-card[data-risk=danger] { border-left-color:#c34e53; }
-.badge { font-size:.8rem; border:1px solid var(--line); border-radius:4px; padding:2px 6px; }
-dl { display:grid; grid-template-columns:140px 1fr; gap:6px 16px; }
-dt { color:var(--muted); } dd { margin:0; white-space:pre-wrap; }
-blockquote { margin:8px 0; padding:10px 16px; border-left:3px solid var(--line);
-  white-space:pre-wrap; background:var(--bg); }
-li { margin:8px 0; } details { margin-top:12px; } summary { cursor:pointer; }
-[hidden] { display:none !important; } footer { margin-top:32px; font-size:.85rem; }
-@media(max-width:600px) { .summary { grid-template-columns:repeat(2,1fr); }
-  dl { grid-template-columns:1fr; gap:2px; } dd { margin-bottom:10px; } }
-@media print { .controls,#theme-toggle { display:none; } .citation-card { break-inside:avoid; }
-  body { background:white; color:black; } }
-"""
-
-SCRIPT = """
-const search = document.getElementById('search');
-const riskFilter = document.getElementById('risk-filter');
-const reviewFilter = document.getElementById('review-filter');
-const cards = Array.from(document.querySelectorAll('.citation-card'));
-function applyFilters() {
-  const query = search.value.trim().toLowerCase();
-  let visible = 0;
-  for (const card of cards) {
-    const matchesRisk = riskFilter.value === 'all' || card.dataset.risk === riskFilter.value;
-    const outcome = card.querySelector('[data-review-outcome]')?.dataset.reviewOutcome || 'METADATA';
-    const matchesReview = !reviewFilter || reviewFilter.value === 'all' || reviewFilter.value === outcome;
-    const matchesText = card.textContent.toLowerCase().includes(query);
-    card.hidden = !(matchesRisk && matchesReview && matchesText);
-    if (!card.hidden) visible += 1;
-  }
-  document.getElementById('visible-count').textContent = `显示 ${visible} / ${cards.length} 条`;
-  document.getElementById('no-matches').hidden = visible > 0 || cards.length === 0;
-}
-search.addEventListener('input', applyFilters);
-riskFilter.addEventListener('change', applyFilters);
-if (reviewFilter) reviewFilter.addEventListener('change', applyFilters);
-document.getElementById('theme-toggle').addEventListener('click', function () {
-  const dark = document.documentElement.classList.toggle('dark');
-  this.setAttribute('aria-pressed', String(dark));
-  this.textContent = dark ? '浅色模式' : '深色模式';
-});
-applyFilters();
-"""
+# Reports are single files, including when generated from an installed wheel.
+CSS = REPORT_CSS
+SCRIPT = files(__package__).joinpath("report_filters.js").read_text(encoding="utf-8")
+SCRIPT_HASH = b64encode(sha256(SCRIPT.encode("utf-8")).digest()).decode("ascii")
+RISK_LABELS = {"pass": "通过", "notice": "提示", "warning": "警告", "danger": "高风险"}
 
 
 def _text(value):
@@ -215,7 +154,7 @@ class ReportGenerator:
             lines.append("")
         return "\n".join(lines)
 
-    def _card(self, result, client_review_html: str = ""):
+    def _card(self, result, index: int, client_review_html: str = ""):
         title = result.verified_title or result.citation.title or result.citation.raw_text
         risk = result.risk_level.name.lower()
         status_label = "规则及元数据核查状态" if client_review_html else "核查状态"
@@ -231,19 +170,21 @@ class ReportGenerator:
                 fields.append((label, value))
         details = "".join(f"<dt>{label}</dt><dd>{_escape(value)}</dd>" for label, value in fields)
         metadata = f"<dl>{details}<dt>DOI / 标识符</dt><dd>{_doi_html(result.verified_doi or result.citation.doi)}</dd></dl>"
-        parts = [f'<article class="citation-card" data-risk="{_escape(risk)}">']
+        parts = [f'<article class="citation-card" id="record-{index}" tabindex="-1" data-risk="{_escape(risk)}"><div class="item-head">',
+                 f'<span class="item-kicker">记录 {index:02d} · 文献 · {_escape(result.citation.id)}</span>']
         if not client_review_html:
-            parts.append(f'<span class="badge">{_escape(result.risk_level)}</span>')
-        parts.append(f"<h3>[{_escape(result.citation.id)}] {_escape(title)}</h3>")
-        if not client_review_html:
-            parts.append(metadata)
+            parts.append(f'<span class="tag" data-tone="{_escape(risk)}">{RISK_LABELS[risk]} · {_escape(result.risk_level)}</span>')
+        parts.append(f"</div><h3>{_escape(title)}</h3>")
+        if not client_review_html and result.message:
+            parts.append(f'<p class="record-message">{_escape(result.message)}</p>')
         if result.claim:
-            parts.append(f"<p>引用位置：{_escape(result.claim.occurrence_id)} · {_escape(format_location(result.claim.location))}</p>")
-            parts.append(f"<h4>正文断言</h4><blockquote>{_escape(result.claim.claim_sentence)}</blockquote>")
+            parts.append(f'<h4>正文断言</h4><blockquote class="claim-quote">{_escape(result.claim.claim_sentence)}</blockquote>')
+            parts.append(f'<details class="record-location"><summary>引用位置 · {_escape(result.claim.occurrence_id)}</summary>'
+                         f'<p>{_escape(format_location(result.claim.location))}</p></details>')
+        if _text(result.retraction_status) in {"CONFIRMED", "SUSPECTED"}:
+            parts.append(f"<p class='retraction-alert'><strong>撤稿检查 · {_escape(_retraction(result))}</strong> "
+                         f"{_doi_html(result.verified_doi or result.citation.doi)}</p>")
         if client_review_html:
-            if _text(result.retraction_status) in {"CONFIRMED", "SUSPECTED"}:
-                parts.append(f"<p><strong>撤稿检查 · {_escape(_retraction(result))}</strong> "
-                             f"{_doi_html(result.verified_doi or result.citation.doi)}</p>")
             parts.extend([client_review_html, "<details class='rule-details'><summary>本地规则与文献元数据 · "
                           f"{_escape(result.risk_level)}</summary>", metadata])
         for item in result.semantic_findings:
@@ -255,6 +196,8 @@ class ReportGenerator:
         if evidence:
             parts.append(f"<h4>证据片段 · {_escape(result.evidence_granularity)}</h4><blockquote>{_escape(evidence)}</blockquote>")
             parts.append(f"<p>证据位置：{_escape(format_location(result.evidence_location))}</p>")
+        if not client_review_html:
+            parts.extend(["<details class='rule-details'><summary>文献元数据与核查来源</summary>", metadata])
         if result.abstract_tldr and result.abstract_tldr != evidence:
             parts.append(f"<details><summary>文献摘要（背景信息）</summary><blockquote>{_escape(result.abstract_tldr)}</blockquote></details>")
         sources = getattr(result, "sources", []) or []
@@ -267,60 +210,100 @@ class ReportGenerator:
             rows = "".join("<li>" + " · ".join(_escape(candidate.get(key)) for key in ("title", "doi", "score", "source")) + "</li>"
                            for candidate in result.ambiguous_candidates)
             parts.append(f"<details><summary>待人工消歧的候选文献</summary><ul>{rows}</ul></details>")
-        if client_review_html:
-            parts.append("</details>")
+        parts.append("</details>")
         return "\n".join(parts) + "</article>"
 
     def generate_html(self, report: DocumentAuditReport, *, review_summary_html: str = "",
-                      occurrence_html: dict[str, str] | None = None) -> str:
-        """Optional sections are already escaped by the manuscript review renderer."""
-        name = _escape(ntpath.basename(report.document_path))
-        mode = "离线：仅使用本地数据，未执行在线检索或语义模型加载。" if getattr(report, "offline", False) else "在线核查：实际查询结果与可用性请查看每条引用的来源和状态。"
-        counts = [("文献条目", report.total_references), ("正文引用次数", report.total_occurrences),
-                  ("核查结果", report.total_citations), ("PASS", report.passed_count),
-                  ("NOTICE", report.notice_count), ("WARNING", report.warning_count), ("DANGER", report.danger_count)]
-        summary = "".join(f"<div>{label}<strong>{_escape(count)}</strong></div>" for label, count in counts)
-        options = '<option value="all">全部风险</option>' + "".join(f'<option value="{risk.name.lower()}">{risk.value}</option>' for risk in RiskLevel)
+                      occurrence_html: dict[str, str] | None = None, review_metrics: tuple = (),
+                      review_statuses: dict[str, tuple[str, str]] | None = None) -> str:
+        """Optional HTML fragments are escaped by the manuscript renderer before joining."""
+        manuscript = occurrence_html is not None
+        filename = ntpath.basename(report.document_path)
+        mode = "离线" if getattr(report, "offline", False) else "在线"
+        totals = (("文献条目", report.total_references), ("正文引用次数", report.total_occurrences),
+                  ("核查结果", report.total_citations))
+        title = "稿件引用审读报告" if manuscript else "参考文献核查报告"
+        sections = occurrence_html or {}
+        statuses = review_statuses or {}
+        marks, cards = [], []
+        for index, result in enumerate(report.results, 1):
+            key = result.claim.occurrence_id if result.claim else None
+            risk = result.risk_level.name.lower()
+            if manuscript:
+                label, tone = statuses.get(key, ("详见记录" if result.claim else "仅书目", "neutral"))
+            else:
+                label, tone = RISK_LABELS[risk], risk
+            preview = result.claim.claim_sentence if result.claim else (result.verified_title or result.citation.raw_text)
+            marks.append(ReportMark(f"{index:02d}", label, tone, f"record-{index}", preview))
+            cards.append(self._card(result, index, sections.get(key, "")))
+        cards_html = "\n".join(cards)
+        masthead = report_masthead(
+            title, kind=f"{'客户端审读' if manuscript else '元数据与规则核查'} · {mode}",
+            subject=filename, metrics=review_metrics or totals, marks=marks, map_name="引用星图" if manuscript else "核查条目星图",
+            action_html='<button type="button" id="print-report" title="打印当前筛选结果和已展开的详情" data-interactive hidden>打印报告</button>',
+        )
+        risk_totals = (("danger", report.danger_count), ("warning", report.warning_count),
+                       ("notice", report.notice_count), ("pass", report.passed_count))
+        distribution = '<dl class="risk-list">' + "".join(
+            f'<div data-risk="{risk}"><dt><i class="risk-dot" aria-hidden="true"></i>{RISK_LABELS[risk]} · {risk.upper()}</dt>'
+            f'<dd>{_escape(value)}</dd></div>' for risk, value in risk_totals
+        ) + '</dl>'
+        nav = []
+        if review_summary_html:
+            nav.append('<a href="#overview">审读概览</a>')
+        nav.append('<a href="#results">引用核查明细</a>')
+        if report.parse_diagnostics:
+            nav.append('<a href="#diagnostics">解析与文件提示</a>')
+        nav.append('<a href="#method">核查范围</a>')
+        rail = ('<aside class="report-nav"><div class="rail-group"><p class="rail-title">报告目录</p>'
+                '<nav aria-label="报告目录">' + "".join(nav) + '</nav></div>')
+        if not manuscript:
+            rail += '<div class="rail-group"><h2>规则风险分布</h2>' + distribution + '</div>'
+        rail += '</aside>'
+
         review_styles = ""
         outcome_filter = ""
-        risk_label = "风险筛选"
-        if occurrence_html is not None:
+        if manuscript:
             from academic_guardrail.core.followup_report import CONCLUSION_LABELS, EXTRA_CSS
             review_styles = EXTRA_CSS
-            risk_label = "规则风险筛选"
-            labels = {**{key: f"当前 · {label}" for key, label in CONCLUSION_LABELS.items()},
+            labels = {**{k: f"当前 · {v}" for k, v in CONCLUSION_LABELS.items()},
                       "HISTORICAL": "历史判断 · 待重审", "NEEDS_CONFIRMATION": "待确认引用",
                       "PENDING": "待判断", "BLOCKED": "来源受阻",
                       "MULTIPLE_REVIEWS": "多条独立判断", "METADATA": "仅参考条目"}
             choices = "".join(f'<option value="{key}">{_escape(label)}</option>' for key, label in labels.items())
-            outcome_filter = ('<label for="review-filter">客户端审查 <select id="review-filter">'
+            outcome_filter = ('<label for="review-filter">客户端审查<select id="review-filter">'
                               '<option value="all">全部结果</option>' + choices + '</select></label>')
-        sections = occurrence_html or {}
-        cards = "\n".join(self._card(result, sections.get(result.claim.occurrence_id, "") if result.claim else "")
-                          for result in report.results)
+        options = '<option value="all">全部风险</option>' + "".join(
+            f'<option value="{risk.name.lower()}">{RISK_LABELS[risk.name.lower()]} · {risk.value}</option>' for risk in RiskLevel
+        )
         empty = f'<p class="empty">{EMPTY}</p>' if not report.results else ""
         diagnostics = ""
         if report.parse_diagnostics:
-            diagnostics = "<section class='scope'><h2>解析 / 文件提示</h2><ul>" + "".join(
-                f"<li>{_escape(format_diagnostic(item))}</li>" for item in report.parse_diagnostics) + "</ul></section>"
-        rule_summary = (f'<p class="scope">{SCOPE}</p><section class="summary" aria-label="核查计数">{summary}</section>'
-                        f'<p class="muted">{_escape(format_counts(report))}</p>')
-        if occurrence_html is not None:
-            rule_summary = "<details><summary>准备稿件时的文献元数据与规则计数</summary>" + rule_summary + "</details>"
-        html_prefix = STATIC_HTML_PREFIX if occurrence_html is None else "<!DOCTYPE html>"
+            items = "".join(f"<li>{_escape(format_diagnostic(item))}</li>" for item in report.parse_diagnostics)
+            diagnostics = (f'<details class="diagnostics" id="diagnostics"><summary>解析 / 文件提示'
+                           f' · {len(report.parse_diagnostics)} 条</summary><ul>{items}</ul></details>')
+        overview = f'<div id="overview">{review_summary_html}</div>' if review_summary_html else ""
+        risks_in_scope = '<details><summary>准备稿件时的文献元数据与规则计数</summary>' + distribution + '</details>' if manuscript else ""
+        scope_mode = "仅使用本地数据，未执行在线检索或语义模型加载。" if mode == "离线" else "可用来源和查询结果列在每条引用的核查记录中。"
+        html_prefix = "<!DOCTYPE html>" if manuscript else STATIC_HTML_PREFIX
         return f'''{html_prefix}
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>引用核查报告 · {name}</title><style>{CSS}{review_styles}</style></head>
-<body><main><header><div><h1>学术论文引用与断言审查报告</h1><p>{name}</p></div>
-<button type="button" id="theme-toggle" aria-pressed="false">深色模式</button></header>
-<p class="muted">服务端 · {mode}</p>{review_summary_html}{rule_summary}{diagnostics}
-<h2>引用核查明细</h2><div class="controls">
-{outcome_filter}<label for="risk-filter">{risk_label} <select id="risk-filter">{options}</select></label>
-<label for="search">搜索 <input id="search" type="search" placeholder="标题、DOI、断言或来源"></label>
-<span id="visible-count" role="status" aria-live="polite"></span></div>
-<noscript><p>JavaScript 未启用：下方完整报告仍可阅读，筛选和主题切换不可用。</p></noscript>
-{empty}<p id="no-matches" class="empty" hidden>没有符合筛选条件的引用。</p>{cards}
-<footer>Academic Guardrail · 报告的样式与筛选脚本均内嵌，无需联网。点击 DOI 链接会打开外部网站。</footer>
-</main><script>{SCRIPT}</script></body></html>'''
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{SCRIPT_HASH}'; base-uri 'none'; form-action 'none'">
+<title>{title} · {_escape(filename)}</title><style>{CSS}{review_styles}</style></head>
+<body><a href="#results" class="skip-link">跳到引用核查明细</a><main class="report-shell">
+{masthead}<div class="report-grid">{rail}<div class="report-content">
+{overview}<section id="results" aria-labelledby="results-heading">
+<div class="section-heading"><h2 id="results-heading" tabindex="-1">引用核查明细</h2>
+<span class="section-count" id="visible-count" role="status" aria-live="polite">共 {len(report.results)} 条</span></div>
+<div class="controls" role="search" aria-label="筛选核查结果" data-interactive hidden>
+<label class="search-box" for="search">搜索条目<input id="search" type="search" placeholder="标题、DOI、断言或来源"></label>
+{outcome_filter}<label for="risk-filter">{'规则风险筛选' if manuscript else '风险筛选'}<select id="risk-filter">{options}</select></label>
+<button type="button" class="quiet-button" id="reset-filters">重置筛选</button></div>
+<noscript><p class="note">下方列出全部核查结果。启用 JavaScript 可按内容和状态筛选。</p></noscript>
+{empty}<p id="no-matches" class="empty" hidden>没有符合筛选条件的引用。调整关键词或重置筛选可查看其他条目。</p>{cards_html}</section>
+{diagnostics}<section class="scope-section" id="method"><h2>核查范围</h2>
+<p class="scope">{mode} · {scope_mode}</p><p class="scope">{SCOPE}</p>
+<p class="scope">{_escape(format_counts(report))}</p>{risks_in_scope}</section>
+</div></div><footer class="report-footer">Academic Guardrail · 本地 HTML 报告。DOI 链接可打开出版来源。</footer>
+{BACK_TO_TOP}</main><script>{SCRIPT}</script></body></html>'''

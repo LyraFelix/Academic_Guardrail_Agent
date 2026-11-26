@@ -7,8 +7,8 @@ from pathlib import Path
 
 from academic_guardrail.core.followup_models import LocalSource
 from academic_guardrail.core.followup_report import (
-    BOUNDARY, CONCLUSION_LABELS, SOURCE_LABELS, load_review_chains, new_html_path, render_review_stage,
-    review_quotes_html, write_new_html,
+    BOUNDARY, CONCLUSION_LABELS, CONCLUSION_TONES, SOURCE_LABELS, conclusion_tag, load_review_chains, new_html_path,
+    render_review_stage, review_quotes_html, write_new_html,
 )
 from academic_guardrail.core.local_evidence import snapshot_bytes, source_status
 from academic_guardrail.core.models import Citation, CitationConfirmation, DocumentAuditReport
@@ -124,50 +124,102 @@ def _followup_progress(store: ReviewStore, row: dict, chains: list[dict]) -> dic
 def _occurrence_html(row: dict, chains: list[dict], source: dict) -> str:
     state = row["state"]
     outcome = row["conclusion"] or state
-    parts = [f"<section class='scope' data-occurrence-id='{escape(row['occurrence_id'])}' "
+    parts = [f"<section class='occurrence-review' data-occurrence-id='{escape(row['occurrence_id'])}' "
              f"data-review-outcome='{escape(outcome)}'>"]
     chosen_id = row["review_id"] or row["historical_review_id"]
     if state == "HISTORICAL":
         parts.append("<h4>历史判断 · 当前版本待重审</h4>")
     elif chosen_id is None:
-        parts.append(f"<h4>客户端语义审查 · {escape(state)} · {STATE_LABELS[state]}</h4>")
+        parts.append(f"<div class='verdict-heading'><h4>{STATE_LABELS[state]}</h4>"
+                     f"<code class='review-code'>{escape(state)}</code></div>")
     if row["reason"]:
-        parts.append(f"<p>{escape(row['reason'])}</p>")
+        reason = ("可通过 review_ids 指定这处引用要采用的判断。" if state == "MULTIPLE_REVIEWS" else row["reason"])
+        parts.append(f"<p>{escape(reason)}</p>")
     if chosen_id:
         chosen = next(stage["record"] for chain in chains for stage in (chain["before"], chain["after"])
                       if stage and stage["record"]["review_id"] == chosen_id)
-        conclusion = chosen["judgment"]["conclusion"]
+        judgment = chosen["judgment"]
+        conclusion = judgment["conclusion"]
         heading = "保存时的判断" if state == "HISTORICAL" else "客户端判断"
         quotes_heading = "历史原文的逐字引文与坐标" if state == "HISTORICAL" else "逐字引文与坐标"
-        parts.extend([f"<h4>{heading} · {escape(CONCLUSION_LABELS[conclusion])} ({escape(conclusion)})</h4>",
-                      f"<p>{escape(chosen['judgment']['rationale'])}</p>", f"<h4>{quotes_heading}</h4>",
+        verdict = (f"<span class='tag'>{escape(CONCLUSION_LABELS[conclusion])}</span>" if state == "HISTORICAL"
+                   else conclusion_tag(conclusion))
+        parts.extend([f"<div class='verdict-heading'><h4>{heading}</h4>{verdict}"
+                      f"<code class='review-code'>{escape(conclusion)}</code></div>",
+                      f"<p class='review-status'>提交方 · {escape(judgment.get('client_model') or '未注明')}</p>",
+                      f"<p class='review-rationale'>{escape(judgment['rationale'])}</p>",
+                      f"<h5 class='stage-label'>{quotes_heading}</h5>",
                       review_quotes_html(chosen)])
     if row["followup"]:
         progress = row["followup"]
-        parts.append(f"<p>本地追补 · <strong>{escape(progress['status'])}</strong> · {FOLLOWUP_LABELS[progress['status']]}"
-                     f"<br>初次审查记录 · {escape(progress['review_id'])}</p>")
+        parts.append(f"<p><strong>本地追补</strong> · {FOLLOWUP_LABELS[progress['status']]} "
+                     f"<code class='review-code'>{escape(progress['status'])}</code></p>")
         if progress.get("recorded_status"):
             parts.append(f"<p>保存时的补查进度 · {FOLLOWUP_LABELS[progress['recorded_status']]}</p>")
-        if progress.get("packet_id"):
-            parts.append(f"<p>补查证据包 · {escape(progress['packet_id'])} · SHA-256 · {escape(progress['packet_sha256'])}</p>")
         if progress.get("error"):
             parts.append(f"<p>{escape(progress['error'])}</p>")
+        parts.append("<details><summary>本地补查记录</summary><dl class='review-fields'>"
+                     f"<dt>初次审查记录</dt><dd><code>{escape(progress['review_id'])}</code></dd>")
+        if progress.get("packet_id"):
+            parts.append(f"<dt>补查证据包</dt><dd><code>{escape(progress['packet_id'])}</code></dd>"
+                         f"<dt>SHA-256</dt><dd><code>{escape(progress['packet_sha256'])}</code></dd>")
+        parts.append("</dl></details>")
     if row["source_path"]:
         status = row["source_status"]
-        parts.append(f"<p>本地原文 · <strong>{escape(status)}</strong> · {escape(SOURCE_LABELS.get(status, ''))}</p>"
-                     f"<details><summary>来源快照</summary><p>{escape(row['source_path'])}<br>SHA-256 · "
-                     f"{escape(source.get('sha256', '未取得'))}</p></details>")
+        if status != "CURRENT":
+            parts.append(f"<p class='review-status attention'>{escape(SOURCE_LABELS.get(status, ''))}</p>")
+        parts.append(f"<details><summary>本地原文快照 · <code>{escape(status)}</code></summary><dl class='review-fields'>"
+                     f"<dt>文件状态</dt><dd>{escape(SOURCE_LABELS.get(status, ''))}</dd>"
+                     f"<dt>文件路径</dt><dd><code>{escape(row['source_path'])}</code></dd>"
+                     f"<dt>SHA-256</dt><dd><code>{escape(source.get('sha256', '未取得'))}</code></dd></dl></details>")
     if chains:
         parts.append("<details><summary>已保存的判断、缺失证据与补查过程</summary>")
     for index, chain in enumerate(chains, 1):
         if len(chains) > 1:
             parts.append(f"<h4>已保存的审查链 {index}</h4>")
-        parts.append(render_review_stage(chain["before"], "初次审查", include_snapshot=False))
+        parts.append(render_review_stage(chain["before"], "初次审查", include_snapshot=False, heading_level=5))
         if chain["after"]:
-            parts.append(render_review_stage(chain["after"], "追补后审查", include_snapshot=False))
+            parts.append(render_review_stage(chain["after"], "追补后审查", include_snapshot=False, heading_level=5))
     if chains:
         parts.append("</details>")
     return "\n".join(parts) + "</section>"
+
+
+def _review_choice(key: str, label: str, count: int, *, include_label: bool = False) -> str:
+    content = f"{escape(label)}<strong>{count}</strong>" if include_label else str(count)
+    return (f'<button type="button" class="review-choice" data-review-choice="{escape(key)}" '
+            f'aria-label="查看标为{escape(label)}的引用，共 {count} 处" disabled>{content}</button>')
+
+
+def _review_summary_html(manuscript: dict, manuscript_status: str, counts: Counter, current: dict,
+                         followups: Counter, checked_at: str) -> str:
+    verdicts = []
+    for key, label in CONCLUSION_LABELS.items():
+        count = current[key]
+        tone = f"data-tone='{CONCLUSION_TONES[key]}'" if count else "class='verdict-empty'"
+        value = _review_choice(key, label, count) if count else "0"
+        verdicts.append(f"<div {tone}><dt>{label}</dt><dd>{value}</dd></div>")
+    state_labels = {"PENDING": "等待判断", "NEEDS_CONFIRMATION": "待确认引用", "BLOCKED": "来源或证据受阻",
+                    "HISTORICAL": "历史判断待重审", "MULTIPLE_REVIEWS": "多条判断待选择"}
+    outstanding = "".join(f"<li>{_review_choice(state, label, counts[state], include_label=True)}</li>"
+                          for state, label in state_labels.items() if counts[state])
+    pending = (f"<div class='manuscript-counts'><h3>待处理位置</h3><ul class='review-state-list'>{outstanding}</ul></div>"
+               if outstanding else "")
+    progress = "".join(f"<li>{label}<strong>{followups[state]}</strong></li>"
+                       for state, label in FOLLOWUP_LABELS.items() if followups[state])
+    followup_summary = (f"<div class='manuscript-counts'><h3>本地补查进度</h3><ul class='review-state-list'>{progress}</ul></div>"
+                        if progress else "")
+    warning = (f"<p class='review-status attention'><strong>稿件版本</strong> · {escape(SOURCE_LABELS[manuscript_status])}</p>"
+               if manuscript_status != "CURRENT" else "")
+    return (f"<section class='manuscript-summary' aria-labelledby='current-verdicts'><h2 id='current-verdicts'>"
+            f"当前有效判断</h2><dl class='verdict-ledger'>{''.join(verdicts)}</dl>{pending}{followup_summary}{warning}"
+            "<p class='muted'>判断由客户端提交，每处正文引用单独计数。“当前”以导出时核对的稿件和原文为准。</p>"
+            f"<details><summary>整稿客户端语义审查范围与稿件快照</summary><p>{BOUNDARY}</p><dl class='review-fields'>"
+            f"<dt>稿件状态</dt><dd>{escape(manuscript_status)} · {escape(SOURCE_LABELS[manuscript_status])}</dd>"
+            f"<dt>稿件路径</dt><dd><code>{escape(manuscript['document_path'])}</code></dd>"
+            f"<dt>SHA-256</dt><dd><code>{escape(manuscript['manuscript_sha256'])}</code></dd>"
+            f"<dt>初始证据范围</dt><dd>{escape(manuscript['initial_scope'])}</dd>"
+            f"<dt>文件检查时间（UTC）</dt><dd>{escape(checked_at)}</dd></dl></details></section>")
 
 
 def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: str,
@@ -204,19 +256,21 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
     counts = Counter(row["state"] for row in rows)
     current = Counter(row["conclusion"] for row in rows if row["state"] == "REVIEWED")
     conclusion_counts = {key: current[key] for key in CONCLUSION_LABELS}
-    conclusion_summary = " · ".join(f"{label} {current[key]}" for key, label in CONCLUSION_LABELS.items())
     followups = Counter(row["followup"]["status"] for row in rows if row["followup"])
     checked_at = datetime.now(timezone.utc).isoformat()
-    summary = (f"<section class='scope'><h2>整稿客户端语义审查</h2><p>共 {len(rows)} 处正文引用 · "
-               f"当前有效判断 {counts['REVIEWED']} · 历史判断待重审 {counts['HISTORICAL']} · 待确认引用 {counts['NEEDS_CONFIRMATION']} · "
-               f"待判断 {counts['PENDING']} · 受阻 {counts['BLOCKED']} · 多条独立判断 {counts['MULTIPLE_REVIEWS']}</p>"
-               f"<p>当前有效判断明细 · {conclusion_summary}</p>"
-               "<p>“当前”以本次导出时的稿件和原文为准。文件变更后请重新导出报告。</p>"
-               f"<p>补查证据包待判断 {followups['PENDING_REVIEW']} · 已请求尚无结果 {followups['NO_SAVED_RESULT']} · 补查失败 {followups['FAILED']}</p><p>{BOUNDARY}</p>"
-               f"<p>稿件快照 · <strong>{escape(manuscript_status)}</strong> · {escape(SOURCE_LABELS[manuscript_status])}"
-               f"<br>{escape(manuscript['document_path'])}<br>SHA-256 · {escape(manuscript['manuscript_sha256'])}"
-               f"<br>初始证据范围 · {escape(manuscript['initial_scope'])} · 文件状态检查时间（UTC） · {checked_at}</p></section>")
-    document = ReportGenerator().generate_html(report, review_summary_html=summary, occurrence_html=sections)
+    summary = _review_summary_html(manuscript, manuscript_status, counts, conclusion_counts, followups, checked_at)
+    metrics = (("正文引用", len(rows)), ("当前有效判断", counts["REVIEWED"]), ("待处理位置", len(rows) - counts["REVIEWED"]))
+    state_names = {"PENDING": "待判断", "BLOCKED": "来源受阻", "HISTORICAL": "待重审",
+                   "NEEDS_CONFIRMATION": "待确认", "MULTIPLE_REVIEWS": "待选择"}
+    statuses = {}
+    for row in rows:
+        if row["state"] == "REVIEWED":
+            status = CONCLUSION_LABELS[row["conclusion"]], CONCLUSION_TONES[row["conclusion"]]
+        else:
+            status = state_names[row["state"]], "neutral"
+        statuses[row["occurrence_id"]] = status
+    document = ReportGenerator().generate_html(report, review_summary_html=summary, occurrence_html=sections,
+                                               review_metrics=metrics, review_statuses=statuses)
     write_new_html(destination, document)
     return {"output_path": str(resolved), "manuscript_id": manuscript_id, "manuscript_sha256": manuscript["manuscript_sha256"],
             "manuscript_status": manuscript_status, "total_occurrences": len(rows), "reviewed_count": counts["REVIEWED"],
