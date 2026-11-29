@@ -21,6 +21,8 @@ Word 示例里，正文写有 `[1]`，参考文献表使用 Word 自带的单级
 | 引用 [2]，2014 年的 Nature 论文 | 离线库给出已确认的撤稿记录。该行保留来源状态，语义取证受阻。 |
 | 引用 [3]，演示用 pilot 文献 | 缺少能匹配的本地文件，报告列明原因。 |
 
+在引用星图上点击记录 1，可以看到训练批量与训练轮数各自的判断，并从证据编号跳到原文摘录。[报告星图截图](examples/manuscript_atlas.png) · [分句卡片截图](examples/manuscript_example.png)
+
 仓库内的 `simclr.txt` 只收录节选。报告里 TXT 的行号和字符区间定位到这份节选。使用原始 PDF 可得到 PDF 页码。先把固定版本保存到本机，再运行下面的命令。两个版本的报告都会核验默认设置与训练数字的原句来自 PDF 第 3 页。[SimCLR v3 原文](https://arxiv.org/pdf/2002.05709v3#page=3) · [演示初稿](examples/manuscript_review.md)
 
 ```bash

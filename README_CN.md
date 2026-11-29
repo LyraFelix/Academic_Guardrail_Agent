@@ -2,22 +2,31 @@
 
 [English](README.md) · **简体中文**
 
-核对初稿中的每一处引用，看看论文原文究竟怎么说。Academic Guardrail 把原文交给你的 MCP 客户端，逐字核对它引用的证据，再把稿件原句、判断和出处放进同一份 HTML 报告。
+一句话引用了好几篇论文，每篇究竟支持哪几个字？Academic Guardrail 是一个 MCP 服务，可审查 Word、Markdown 和带文本层的 PDF 稿件。客户端阅读参考文献、逐分句判断，服务端逐字核对引句，把每项判断和出处连到同一份离线 HTML 报告里。
 
-[**打开示例报告 ↗**](https://lyrafelix.github.io/Academic_Guardrail_Agent/) · [在本地运行](#在本地运行) · [接入自己的稿件](#接入自己的稿件)
+[**打开引用星图 ↗**](https://lyrafelix.github.io/Academic_Guardrail_Agent/) · [查看分句判断](https://lyrafelix.github.io/Academic_Guardrail_Agent/#record-1) · [在本地运行](#在本地运行)
 
 <a href="https://lyrafelix.github.io/Academic_Guardrail_Agent/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/simclr-cover-dark.png">
-    <img src="docs/assets/simclr-cover-light.png" alt="SimCLR 引用核查示例。初稿写的批量是 256，论文给出的数值是 4096。右侧星图对应稿内四处引用。">
+    <img src="docs/assets/simclr-cover-light.png" alt="SimCLR 分句审查与四处引用的星图。默认批量应从 256 改为 4096，训练 100 轮有原文支持。">
   </picture>
 </a>
 
-## 同一篇论文，两处引用该怎么改？
+## 一处引用，两项判断
 
-示例初稿两次引用 SimCLR。一处写默认训练批量是 **256**，另一处写训练持续 **100 轮**。翻到论文第 3 页，默认批量是 **4096**，训练轮数确实是 **100**。作者只需改第一句。报告给两处引用各留一条记录，读者可以直接点到有争议的那一句。[查看这处矛盾](https://lyrafelix.github.io/Academic_Guardrail_Agent/#record-1) · [对照论文第 3 页](https://proceedings.mlr.press/v119/chen20j/chen20j.pdf#page=3)
+> SimCLR uses a default batch size of 256 for 100 epochs [1].
 
-其余两条记录展示了原文缺失时的处理。一篇有出版方确认的撤稿通知，另一篇缺少本地参考文件。公开演示使用仓库自带的原文摘录，回放两条预先写好的判断，模型调用为零。[示例初稿](docs/examples/manuscript_review.md) · [原文摘录](docs/examples/manuscript_refs/simclr.txt) · [出版方撤稿通知](https://doi.org/10.1038/nature13598)
+| 稿件中的原话 | 对照原文后的判断 |
+| --- | --- |
+| **default batch size of 256** | **矛盾。** 默认训练批量为 **4096**，这里需要改。 |
+| **100 epochs** | **支持。** 论文给同一次训练设置了 **100 轮**，这里可以保留。 |
+
+打开记录 1，点击分句旁的证据编号，就能看到逐字引文，再点“打开原文”可读到本次核查用的摘录。记录 2 也引用 SimCLR，仅陈述训练轮数，因此有独立的“支持”判断。[打开记录 1](https://lyrafelix.github.io/Academic_Guardrail_Agent/#record-1) · [对照记录 2](https://lyrafelix.github.io/Academic_Guardrail_Agent/#record-2) · [查看论文第 3 页](https://proceedings.mlr.press/v119/chen20j/chen20j.pdf#page=3)
+
+如果一句话引用多篇论文，点“同句其他引用”可以查看另一篇具体对应的稿件片段。作者自己的推论或实验结果也可以单独标出。[如何读复合句](docs/manuscript_review_guide.md#同一句引用多篇文献时怎样读)
+
+公开示例使用仓库自带的原文摘录，回放两条预设判断，模型调用为零。另外两条记录分别展示已确认撤稿和缺少本地原文的情况。[示例初稿](docs/examples/manuscript_review.md) · [本次核查的原文摘录](https://lyrafelix.github.io/Academic_Guardrail_Agent/references/simclr.txt) · [出版方撤稿通知](https://doi.org/10.1038/nature13598)
 
 ## 在本地运行
 
@@ -52,15 +61,15 @@ academic-guardrail audit docs/examples/sample_manuscript.md --offline -o audit.h
 
 在客户端打开 `review_manuscript_workflow`，也可以直接提出要求。
 
-> 核对 draft.docx 里的每处引用，参考论文在 references/。把稿件原句、逐字引文和原文位置放在一起，标出缺少原文及已撤稿的条目，把报告保存为 draft_review.html。
+> 核对 draft.docx 里的每处引用，参考论文在 references/。逐篇标出它支持或反驳的稿件片段，附上对应的逐字引文，单列我自己的推论。标出缺少原文及已撤稿的条目，把报告保存为 draft_review.html。
 
 客户端负责判断原文是否支持论断。服务端对照保存的证据逐字核验引文，记录出处。换掉一篇参考论文后，关联旧文件的判断会进入报告的历史记录。整稿流程默认在本地检索原文，客户端模型的运行位置取决于你的配置。[整稿使用导读](docs/manuscript_review_guide.md) · [CLI、MCP 与 Docker 接口参考](docs/interface_reference_CN.md)
 
 ## 适用范围与实测
 
-- **文档解析。** 整稿流程能识别编号引用和常见的作者年份格式。扫描版 PDF 需要先做 OCR，复杂排版可能影响文本顺序。
+- **文档解析。** 整稿流程能识别编号引用和常见的作者年份格式。带文本层的 PDF 可利用引文链接区分参考文献和代码下标。参考文献表之后有明确标题的附录也可用于取证。扫描稿需要先做 OCR，复杂排版可能影响文本顺序。
 - **撤稿核查。** 离线库内置三个历史示例，在线模式可以查询文献服务。查不到记录时，撤稿状态仍待核实。
-- **取证取舍。** 在基于 15 篇论文编写的 90 条论断上，定向补查比单次阅读全文少用 26.11% 的输入 token，找回 45 条矛盾中的 40 条。单次阅读全文找回了全部 45 条。[对照结果与适用范围](docs/expanded_local_followup_results.md)
+- **此前的检索评测。** 在基于 15 篇论文编写的 90 条论断上，定向补查比单次阅读全文少用 26.11% 的输入 token，找回 45 条矛盾中的 40 条。单次阅读全文找回了全部 45 条。该评测早于本次附录解析与词法检索更新。[对照结果与适用范围](docs/expanded_local_followup_results.md)
 
 ## 文档导航
 
