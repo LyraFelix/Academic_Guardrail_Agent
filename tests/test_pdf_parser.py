@@ -1,7 +1,5 @@
 """Unit tests for DocumentParser: PDF, DOCX, text, and arXiv URL parsing."""
 
-import os
-import tempfile
 import pytest
 from academic_guardrail.core.parser import DocumentParser
 

@@ -15,6 +15,10 @@ APPENDIX = re.compile(
     r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:(?i:appendix|appendices)(?:[ \t]+(?:[A-Z]|\d+))?|附录[ \t]*[A-Z\d]?)"
     r"(?:[ \t]*(?P<separator>[.:：–—-])[ \t]+(?P<title>[A-Z\u3400-\u9fff][^.!?;\n]{0,100}))?[ \t]*$")
 LETTERED_SECTION = re.compile(r"(?m)^([AB])\.[ \t]+([^\n]{3,100})$")
+LETTER_FIRST_APPENDIX = re.compile(
+    r"(?m)^[ \t]*(?P<letter>[A-Z])\.[ \t]+(?i:appendix|appendices|附录)[ \t]*$")
+APPENDIX_SUBSECTION = re.compile(
+    r"\s*([A-Z])\.1\.?[ \t]+([^\n]{1,100})[ \t]*(?:\n|$)")
 
 
 def first_bibliography(text: str) -> re.Match | None:
@@ -44,6 +48,15 @@ def appendix_range(document: ExtractedText, bibliography: re.Match | None) -> tu
     named = next((match for match in APPENDIX.finditer(text, bibliography.end())
                   if match["separator"] != "." or is_title_line(match["title"])), None)
     start = named.start() if named else None
+    for match in LETTER_FIRST_APPENDIX.finditer(text, bibliography.end(), start or len(text)):
+        # A bibliography may wrap a reference to "A. Appendix" onto its own line.
+        # A page-top heading (after a running header) or its matching first
+        # subsection distinguishes a new section from that prose.
+        child = APPENDIX_SUBSECTION.match(text, match.end())
+        if ((document.page_starts and _starts_pdf_page(document, match.start()))
+                or (child and child[1] == match["letter"] and is_title_line(child[2]))):
+            start = match.start()
+            break
     if document.page_starts:
         # Some PDFs print only "A. <title>" and "B. <title>". An initial in a reference
         # must not reopen the bibliography. Require the page boundary and the section pair.

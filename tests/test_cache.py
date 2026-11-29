@@ -1,8 +1,6 @@
 """Unit tests for SqliteCache."""
 
 import time
-import tempfile
-import os
 import pytest
 from academic_guardrail.core.cache import SqliteCache
 

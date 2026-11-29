@@ -51,16 +51,39 @@ def command_for(executable, schema_path, response_path):
 def parse_events(text):
     """Startup warnings are not failed judgments; tool use or failed turns are."""
     events = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if any(not isinstance(event, dict) or not isinstance(event.get("type"), str) for event in events):
+        raise ValueError("Expected typed JSON objects in the CLI event stream")
     turns = [event for event in events if event.get("type") == "turn.completed"]
     items = [event["item"] for event in events
              if event.get("type") in {"item.started", "item.updated", "item.completed"}]
+    if any(not isinstance(item, dict) or not isinstance(item.get("type"), str) for item in items):
+        raise ValueError("Expected typed item objects in the CLI event stream")
+    threads = [event.get("thread_id") for event in events if event["type"] == "thread.started"]
+    if any(not isinstance(thread, str) or not thread.strip() for thread in threads):
+        raise ValueError("CLI thread.started event lacks a thread ID")
     tool_items = sorted({item.get("type", "unknown") for item in items
                          if item.get("type") not in {"agent_message", "reasoning", "error"}})
-    return {"thread_ids": [event["thread_id"] for event in events if event.get("type") == "thread.started"],
+    return {"thread_ids": threads,
             "completed_turns": len(turns), "usage": turns[-1].get("usage") if len(turns) == 1 else None,
             "tool_items": tool_items,
             "failed_turns": sum(event.get("type") in {"turn.failed", "error"} for event in events),
             "warnings": [item.get("message", "") for item in items if item.get("type") == "error"]}
+
+
+def check_isolation(receipts, seen_threads):
+    """Stop before the next call group if model contexts are shared or unverifiable."""
+    for receipt in receipts:
+        if receipt.get("tool_items") or receipt.get("event_stream_valid") is not True or receipt.get("error") in {
+                "unexpected_tool_use", "invalid_event_stream"}:
+            raise RuntimeError("Isolation could not be verified; stop before further model calls")
+        threads = receipt.get("thread_ids", [])
+        if len(threads) != len(set(threads)) or seen_threads.intersection(threads):
+            raise RuntimeError("CLI thread reused; stop before further model calls")
+        if receipt.get("error") is None and len(threads) != 1:
+            raise RuntimeError("Successful invocation lacks one isolated CLI thread")
+        seen_threads.update(threads)
+    if all(receipt.get("error") for receipt in receipts):
+        raise RuntimeError("All concurrent attempts failed; stop before further model calls")
 
 
 def invoke(prompt, schema, destination, timeout=120):

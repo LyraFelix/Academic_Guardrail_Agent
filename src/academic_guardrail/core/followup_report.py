@@ -90,6 +90,14 @@ EXTRA_CSS = """
 .verdict-ledger .review-choice:focus-visible { outline:none; }
 .verdict-ledger .review-choice:focus-visible::after { outline:2px solid currentColor; outline-offset:-2px; }
 .occurrence-review { margin:1.1rem 0; }
+.clause-findings, .author-parts ul { list-style:none; padding:0; margin:.5rem 0 1rem; }
+.clause-findings > li { padding:.75rem 0; border-bottom:1px solid var(--line); }
+.clause-findings blockquote { margin:.4rem 0; color:var(--ink); font-weight:600; white-space:pre-wrap; }
+.clause-findings p, .author-parts li { margin:.35rem 0; }
+.author-parts li { border-inline-start:2px solid var(--line); padding-inline-start:.7rem; white-space:pre-wrap; }
+.finding-links, .sentence-links { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem 1rem; font-size:.88rem; }
+.sentence-links { margin:.75rem 0; }
+.review-quote[id] { scroll-margin-top:1rem; }
 .review-state-list { list-style:none; display:flex; flex-wrap:wrap; gap:.35rem 1rem;
   margin:0; padding:0; font-size:.88rem; }
 .review-state-list li { margin:0; }
@@ -332,9 +340,25 @@ def _lookup_html(context: LocalReviewContext | None) -> str:
     return "\n".join(parts)
 
 
-def review_quotes_html(record: dict) -> str:
+def quote_source_link(source_path: str | None, location: dict | None) -> str:
+    """Link only to the current, pinned local paper that supplied this quote."""
+    if not source_path or not location or Path(location["file_path"]) != Path(source_path):
+        return ""
+    path = Path(source_path)
+    if not path.is_absolute() or path.suffix.lower() not in {".pdf", ".txt", ".md", ".docx"}:
+        return ""
+    href, label = path.as_uri(), "打开原文"
+    page = location.get("page")
+    if path.suffix.lower() == ".pdf" and page and page > 0:
+        href += f"#page={page}"
+        label = f"原文第 {page} 页"
+    return f"<a class='source-link' href='{_escape(href)}' target='_blank' rel='noopener noreferrer'>{label}</a>"
+
+
+def review_quotes_html(record: dict, *, anchor_evidence: bool = False, source_path: str | None = None) -> str:
     """Render verified source substrings with the coordinates saved by the validator."""
     parts = []
+    anchored = set()
     for quote in record.get("quotes", []):
         location = SourceLocation.model_validate(quote["location"]) if quote.get("location") else None
         if location is None:
@@ -343,9 +367,15 @@ def review_quotes_html(record: dict) -> str:
             short_location = location.model_copy(update={"file_path": ntpath.basename(location.file_path)})
             coordinate = (f"<details class='quote-coordinate'><summary>{_escape(format_location(short_location))}</summary>"
                           f"<p>完整来源路径 · <code>{_escape(location.file_path)}</code></p></details>")
-        parts.append(f"<figure class='quoted review-quote'><blockquote class='evidence-quote'>{_escape(quote.get('quote'))}"
+        evidence_id = quote["evidence_id"]
+        anchor = ""
+        if anchor_evidence and evidence_id not in anchored:
+            anchor = f" id='quote-{_escape(record['review_id'])}-{_escape(evidence_id)}'"
+            anchored.add(evidence_id)
+        source_link = quote_source_link(source_path, quote.get("location"))
+        parts.append(f"<figure class='quoted review-quote'{anchor}><blockquote class='evidence-quote'>{_escape(quote.get('quote'))}"
                      f"</blockquote><figcaption><span>证据 <code>{_escape(quote.get('evidence_id'))}</code> · "
-                     f"{_escape(quote.get('source_kind'))}</span>{coordinate}</figcaption></figure>")
+                     f"{_escape(quote.get('source_kind'))}</span>{coordinate}{source_link}</figcaption></figure>")
     return "\n".join(parts) or "<p class='muted'>没有提交逐字引文。</p>"
 
 
@@ -365,8 +395,13 @@ def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool 
         if context.round == 1:
             evidence_scope += " + 一次本地追补"
     heading_tag, subheading = f"h{heading_level}", f"h{heading_level + 1}"
+    verdict = conclusion_tag(conclusion)
+    binding = (packet.reference or {}).get("manuscript_occurrence")
+    if binding and binding.get("clause_review_version") != 1:
+        scope = "逐篇归属未记录" if judgment.get("findings") else "分句范围未记录"
+        verdict = f"<span class='tag'>{_escape(CONCLUSION_LABELS[conclusion])} · {scope}</span>"
     parts = [f"<section class='review-stage'><div class='stage-heading'><{heading_tag}>{_escape(heading)}</{heading_tag}>"
-             f"{conclusion_tag(conclusion)} <code class='review-code'>{_escape(conclusion)}</code></div>",
+             f"{verdict} <code class='review-code'>{_escape(conclusion)}</code></div>",
              f"<p class='review-status'>客户端 · {_escape(judgment.get('client_model'))}　"
              f"声明审阅 / 包内证据 · {len(reviewed)} / {len(packet.evidence)}</p>",
              f"<p class='review-rationale'>{_escape(judgment.get('rationale'))}</p>",
@@ -393,6 +428,8 @@ def render_review_stage(snapshot: dict, heading: str, *, include_snapshot: bool 
             ("原断言部分", finding.get("claim_part")), ("客户端判断关系", finding.get("relation")),
             ("引用的证据 ID", " · ".join(finding.get("evidence_ids", []))), ("理由", finding.get("reason")),
         ]))
+    if judgment.get("author_parts"):
+        parts.append(_fields([("稿件作者自述或推论", part) for part in judgment["author_parts"]]))
     if judgment.get("suggested_revision"):
         parts.append(f"<{subheading} class='stage-label'>客户端改写建议（语义未认证）</{subheading}>" + _fields([
             ("建议文本", judgment["suggested_revision"].get("text")),

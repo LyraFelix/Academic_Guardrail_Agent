@@ -7,7 +7,8 @@ Cache location: ~/.cache/academic_guardrail/api_cache.db
 Default TTL:    30 days
 """
 
-import os
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 import json
 import time
 import sqlite3
@@ -52,11 +53,13 @@ class SqliteCache:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # sqlite's own context manager ends the transaction but leaves the handle open.
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            yield conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -88,12 +91,14 @@ class SqliteCache:
                     "SELECT value, expires_at FROM api_cache WHERE key = ?",
                     (key,),
                 ).fetchone()
-            if row is None:
-                return None
-            value_json, expires_at = row
-            if time.time() > expires_at:
-                self.delete(key)
-                return None
+                if row is None:
+                    return None
+                value_json, expires_at = row
+                now = time.time()
+                if expires_at < now:
+                    # A concurrent writer may already have refreshed this key since SELECT.
+                    conn.execute("DELETE FROM api_cache WHERE key = ? AND expires_at < ?", (key, now))
+                    return None
             return json.loads(value_json)
         except Exception as exc:
             logger.debug("Cache read error for key %s: %s", key, exc)

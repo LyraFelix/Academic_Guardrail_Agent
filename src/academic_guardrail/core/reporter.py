@@ -178,7 +178,8 @@ class ReportGenerator:
         if not client_review_html and result.message:
             parts.append(f'<p class="record-message">{_escape(result.message)}</p>')
         if result.claim:
-            parts.append(f'<h4>正文断言</h4><blockquote class="claim-quote">{_escape(result.claim.claim_sentence)}</blockquote>')
+            claim_heading = "稿件原句（上下文）" if client_review_html else "正文断言"
+            parts.append(f'<h4>{claim_heading}</h4><blockquote class="claim-quote">{_escape(result.claim.claim_sentence)}</blockquote>')
             parts.append(f'<details class="record-location"><summary>引用位置 · {_escape(result.claim.occurrence_id)}</summary>'
                          f'<p>{_escape(format_location(result.claim.location))}</p></details>')
         if _text(result.retraction_status) in {"CONFIRMED", "SUSPECTED"}:
@@ -215,7 +216,8 @@ class ReportGenerator:
 
     def generate_html(self, report: DocumentAuditReport, *, review_summary_html: str = "",
                       occurrence_html: dict[str, str] | None = None, review_metrics: tuple = (),
-                      review_statuses: dict[str, tuple[str, str]] | None = None) -> str:
+                      review_statuses: dict[str, tuple[str, str]] | None = None,
+                      review_previews: dict[str, str] | None = None) -> str:
         """Optional HTML fragments are escaped by the manuscript renderer before joining."""
         manuscript = occurrence_html is not None
         filename = ntpath.basename(report.document_path)
@@ -234,7 +236,7 @@ class ReportGenerator:
             else:
                 label, tone = RISK_LABELS[risk], risk
             preview = result.claim.claim_sentence if result.claim else (result.verified_title or result.citation.raw_text)
-            marks.append(ReportMark(f"{index:02d}", label, tone, f"record-{index}", preview))
+            marks.append(ReportMark(f"{index:02d}", label, tone, f"record-{index}", (review_previews or {}).get(key, preview)))
             cards.append(self._card(result, index, sections.get(key, "")))
         cards_html = "\n".join(cards)
         masthead = report_masthead(

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Unit tests for Multilingual Feature Extractor & Sentence-Level Locator."""
 
-import pytest
 from academic_guardrail.providers.claim_eval import (
     MultilingualFeatureExtractor,
     ClaimEvaluator
@@ -41,7 +40,7 @@ def test_sentence_locator_and_antonym_contradiction():
     bad_claim = "The proposed method failed to lower structural unemployment"
     good_abstract = "The proposed algorithm significantly reduced structural unemployment across all sectors."
     res = evaluator.evaluate_alignment(bad_claim, good_abstract)
-    score, reason, best_s, alignment_state, alignment_engine = res[0], res[1], res[2], res[3], res[4]
+    score, reason, _, alignment_state, alignment_engine = res
 
     assert score > 0.15  # Retrieval score is retained even when polarity differs.
     assert alignment_state == "REVIEW_REQUIRED"  # 'Across all sectors' adds scope.

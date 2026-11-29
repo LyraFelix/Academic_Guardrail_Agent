@@ -6,6 +6,7 @@ from pathlib import Path
 
 from academic_guardrail.core.exceptions import ParserError
 from academic_guardrail.core.models import ParseDiagnostic, SourceLocation
+from academic_guardrail.core.pdf_citation_layout import PDFCitationLayout
 from academic_guardrail.core.pdf_identity import PDFIdentity
 
 
@@ -19,6 +20,7 @@ class ExtractedText:
     list_numbers: dict[int, int | None] = field(default_factory=dict)  # Word paragraph offset -> displayed number.
     heading_levels: dict[int, int] = field(default_factory=dict)  # Word paragraph offset -> outline level.
     pdf_identity: PDFIdentity | None = None
+    pdf_citations: PDFCitationLayout | None = None
 
     def location(self, start: int, end: int) -> SourceLocation:
         page = None
@@ -69,7 +71,8 @@ def _read_docx(path: Path, raw_bytes: bytes) -> ExtractedText:
     return document
 
 
-def read_document(file_path: str, *, source_bytes: bytes | None = None, with_pdf_identity=False) -> ExtractedText:
+def read_document(file_path: str, *, source_bytes: bytes | None = None, with_pdf_identity=False,
+                  with_pdf_citations=False) -> ExtractedText:
     """Parse supplied bytes without reopening the path, retaining its coordinates.
 
     PDF pages use two-newline separators; other formats have no page claims.
@@ -83,10 +86,11 @@ def read_document(file_path: str, *, source_bytes: bytes | None = None, with_pdf
         if path.suffix.lower() == ".pdf":
             from academic_guardrail.core.pdf_extractor import PDFTextExtractor
             invalid_glyphs = {}
+            layout = PDFCitationLayout() if with_pdf_citations else None
             pages, identity = PDFTextExtractor.read(
                 str(path), source_bytes=raw_bytes, with_identity=with_pdf_identity,
-                invalid_glyphs_by_page=invalid_glyphs)
-            document = ExtractedText(str(path), "\n\n".join(pages), pdf_identity=identity)
+                invalid_glyphs_by_page=invalid_glyphs, citation_layout=layout)
+            document = ExtractedText(str(path), "\n\n".join(pages), pdf_identity=identity, pdf_citations=layout)
             offset = 0
             for number, text in enumerate(pages, 1):
                 document.page_starts.append(offset)

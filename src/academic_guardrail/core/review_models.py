@@ -1,6 +1,6 @@
 """Contracts for client-model reasoning, separate from server verification."""
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -54,7 +54,8 @@ class SuggestedRevision(ReviewModel):
 
 class ClaimFinding(ReviewModel):
     """The client's reading of one necessary claim part, never a server verdict."""
-    claim_part: str = Field(min_length=1, max_length=3000, description="Exact substring of the original claim")
+    claim_part: str = Field(min_length=1, max_length=3000,
+                            description="Exact original claim text. For clause_review_version 1 it must identify a unique span.")
     relation: Literal["SUPPORTS", "CONTRADICTS", "NOT_ADDRESSED", "UNCLEAR"]
     evidence_ids: list[str] = Field(description="Distinct reviewed IDs, each with a matching exact quote in judgment.quotes")
     reason: str = Field(min_length=1, max_length=3000)
@@ -79,5 +80,9 @@ class ClientJudgment(ReviewModel):
     checks: ReviewChecks
     client_model: str = Field(default="unspecified", min_length=1, max_length=200)
     suggested_revision: SuggestedRevision | None = None
-    findings: list[ClaimFinding] = Field(default_factory=list, max_length=16)
+    findings: list[ClaimFinding] = Field(default_factory=list, max_length=16,
+        description="Required for clause_review_version 1 manuscript packets. Each part belongs to this citation.")
+    author_parts: list[Annotated[str, Field(min_length=1, max_length=12000)]] = Field(
+        default_factory=list, max_length=16,
+        description="Exact manuscript substrings stating the manuscript authors' own inference, decision or result.")
     missing_evidence: list[MissingEvidence] = Field(default_factory=list, max_length=4)

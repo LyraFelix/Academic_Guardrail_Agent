@@ -53,9 +53,13 @@ def evidence_page(packet: ReviewPacket, offset: int = 0, limit: int = 24) -> dic
         selected.append(item.model_dump(mode="json"))
         characters += len(item.text)
     following = offset + len(selected)
-    return {"packet_id": packet.packet_id, "total_evidence": len(packet.evidence),
+    page = {"packet_id": packet.packet_id, "total_evidence": len(packet.evidence),
             "offset": offset, "evidence": selected,
             "next_offset": following if following < len(packet.evidence) else None}
+    binding = (packet.reference or {}).get("manuscript_occurrence") or {}
+    if "clause_review_version" in binding:
+        page.update(clause_review_version=binding["clause_review_version"], citation_id=binding["citation_id"])
+    return page
 
 
 def packet_response(packet: ReviewPacket, digest: str) -> dict:
@@ -144,15 +148,39 @@ def validate_client_judgment(packet: ReviewPacket, judgment: ClientJudgment) -> 
 
 def _validate_findings(packet: ReviewPacket, judgment: ClientJudgment) -> None:
     """Reject inconsistent declarations; do not infer relations from the text."""
-    if not judgment.findings:  # Older clients can still submit the original schema.
-        return
     parts = [finding.claim_part for finding in judgment.findings]
+    binding = (packet.reference or {}).get("manuscript_occurrence") or {}
+    source_specific = binding.get("clause_review_version") == 1
+    if source_specific and not parts:
+        raise ValueError("Manuscript findings must identify at least one exact claim_part attributed to this citation")
+    if len(set(judgment.author_parts)) != len(judgment.author_parts):
+        raise ValueError("Each author_parts entry must be distinct")
+    for author_part in judgment.author_parts:
+        start = packet.claim.find(author_part)
+        if start == -1 or packet.claim.rfind(author_part) != start:
+            raise ValueError("Each author_parts entry must identify one exact substring of the original claim; include more context")
+        end = start + len(author_part)
+        for part in parts:
+            # A source substring starting before the author text may still overlap it.
+            source_start = packet.claim.find(part, max(0, start - len(part) + 1))
+            if 0 <= source_start < end:
+                raise ValueError("author_parts must be separate from the text attributed to this citation's findings")
+    if not parts:  # Single claims and earlier manuscript packets accept the original schema.
+        return
     if len(set(parts)) != len(parts):
         raise ValueError("Use one finding per claim_part; represent conflicting observations as UNCLEAR")
     quoted = {quote.evidence_id for quote in judgment.quotes}
     for finding in judgment.findings:
-        if finding.claim_part not in packet.claim:
+        part = finding.claim_part
+        start = packet.claim.find(part)
+        if start < 0:
             raise ValueError("Each finding claim_part must be an exact substring of the original claim")
+        if source_specific:
+            marker_only = part.startswith("[") and re.fullmatch(r"[\[\]\d\s,，;；–—−-]+", part)
+            if marker_only or not any(char.isalnum() for char in part):
+                raise ValueError("A manuscript finding must include the cited claim text, beyond punctuation or a citation marker")
+            if packet.claim.rfind(part) != start:
+                raise ValueError("The finding claim_part occurs more than once in the sentence; include more context")
         ids = set(finding.evidence_ids)
         if len(ids) != len(finding.evidence_ids) or not ids <= quoted:
             raise ValueError("Each finding needs distinct, reviewed and quoted evidence IDs")

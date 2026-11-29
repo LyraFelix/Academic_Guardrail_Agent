@@ -32,11 +32,17 @@ def example_judgment(claim, evidence):
     for phrase in (SETTING, TRAINING):
         unit = next(item for item in evidence if phrase in item["text"])
         quotes.append({"evidence_id": unit["id"], "quote": phrase})
+    evidence_ids = list(dict.fromkeys(quote["evidence_id"] for quote in quotes))
+    findings = [{"claim_part": "100 epochs", "relation": "SUPPORTS", "evidence_ids": evidence_ids,
+                 "reason": "The source gives 100 epochs for the default training run."}]
+    if conclusion == "CONTRADICTED":
+        findings.insert(0, {"claim_part": "default batch size of 256", "relation": "CONTRADICTS",
+                            "evidence_ids": evidence_ids, "reason": "The stated default batch size is 4096."})
     return {
         "client_model": "Scripted SimCLR example (zero model calls)",
         "conclusion": conclusion, "rationale": reason,
         "reviewed_evidence_ids": [f"{evidence[0]['id']}-{evidence[-1]['id']}"],
-        "quotes": quotes,
+        "quotes": quotes, "findings": findings,
         "checks": {"subject": "SimCLR.", "relation": "Training configuration.",
                    "numbers": "4096 per batch and 100 epochs.", "scope": "Default setting.",
                    "counterevidence": "A batch size tested elsewhere does not establish the default."},

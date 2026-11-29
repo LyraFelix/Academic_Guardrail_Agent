@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from html import escape
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from scripts.validate_manuscript_review import validate
@@ -14,13 +15,18 @@ def build(output: Path) -> None:
         example = Path(directory).resolve() / "example"
         asyncio.run(validate(example, None))
         report = (example / "md" / "report.html").read_text(encoding="utf-8")
+        excerpt = Path("references/simclr.txt")
+        source = example / excerpt
+        report = report.replace(escape(source.as_uri()), excerpt.as_posix())
         # Publish the same evidence and character offsets with portable file labels.
-        for relative in ("draft.md", "references/simclr.txt", "references"):
+        for relative in ("draft.md", excerpt.as_posix(), "references"):
             report = report.replace(escape(str(example / relative)), relative)
-        if escape(str(example.parent)).casefold() in report.casefold():
+        if "file://" in report.casefold() or escape(str(example.parent)).casefold() in report.casefold():
             raise ValueError("A build-machine path remains in the public report")
+        published = output.parent / excerpt
+        published.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(source, published)
 
-    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report, encoding="utf-8")
 
 

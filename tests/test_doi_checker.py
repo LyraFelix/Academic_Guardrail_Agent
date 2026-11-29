@@ -1,6 +1,5 @@
 """Unit tests for DOI resolution and Retraction Checkers."""
 
-import pytest
 import asyncio
 from unittest.mock import AsyncMock, patch
 from academic_guardrail.providers.chinese_academic import ChineseAcademicProvider

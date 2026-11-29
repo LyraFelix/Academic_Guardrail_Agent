@@ -37,42 +37,23 @@ class AcademicHttpClient:
         self.user_agent = f"AcademicGuardrail/{__version__} (mailto:{self.email})"
         
         # Setup connection pool limits
-        limits = httpx.Limits(
+        self._limits = httpx.Limits(
             max_connections=max_connections,
             max_keepalive_connections=max_keepalive_connections,
             keepalive_expiry=30.0
         )
 
-        # Detect active proxy
-        proxy = SystemProxyDetector.auto_inject_system_proxy()
-        client_kwargs = {
-            "trust_env": True,
-            "timeout": httpx.Timeout(self.timeout),
-            "limits": limits,
-            "headers": {"User-Agent": self.user_agent}
-        }
-        if proxy:
-            client_kwargs["proxy"] = proxy
+        SystemProxyDetector.auto_inject_system_proxy()
+        self._client: Optional[httpx.AsyncClient] = self._new_client()
 
-        self._client: Optional[httpx.AsyncClient] = httpx.AsyncClient(**client_kwargs)
+    def _new_client(self) -> httpx.AsyncClient:
+        # A single explicit proxy would override HTTPX's per-scheme routes and NO_PROXY.
+        return httpx.AsyncClient(trust_env=True, timeout=httpx.Timeout(self.timeout),
+                                 limits=self._limits, headers={"User-Agent": self.user_agent})
 
     async def get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            limits = httpx.Limits(
-                max_connections=50,
-                max_keepalive_connections=20,
-                keepalive_expiry=30.0
-            )
-            proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or os.environ.get("ALL_PROXY")
-            client_kwargs = {
-                "trust_env": True,
-                "timeout": httpx.Timeout(self.timeout),
-                "limits": limits,
-                "headers": {"User-Agent": self.user_agent}
-            }
-            if proxy:
-                client_kwargs["proxy"] = proxy
-            self._client = httpx.AsyncClient(**client_kwargs)
+            self._client = self._new_client()
         return self._client
 
     async def get_json(
@@ -96,7 +77,10 @@ class AcademicHttpClient:
                 
                 # Success
                 if res.status_code == 200:
-                    return res.json()
+                    payload = res.json()
+                    if not isinstance(payload, dict):
+                        raise ProviderError("Academic provider returned a non-object JSON response")
+                    return payload
                 
                 # 404 Not Found is not retried
                 if res.status_code == 404:
@@ -123,7 +107,7 @@ class AcademicHttpClient:
                     continue
 
                 # Unexpected status code
-                res.raise_for_status()
+                raise ProviderError(f"Unexpected HTTP {res.status_code} from academic provider")
 
             except (httpx.TransportError, httpx.TimeoutException) as e:
                 if attempt == self.max_retries:

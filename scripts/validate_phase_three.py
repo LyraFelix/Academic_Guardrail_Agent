@@ -23,7 +23,10 @@ from academic_guardrail.core.service import AuditService
 from academic_guardrail.providers.claim_eval import ClaimEvaluator
 
 # Reuse the phase-two transport instrumentation, not its results or assertions.
-from validate_phase_two import CHILD, GUARDS, ResourceCheck
+if __package__:
+    from .validate_phase_two import CHILD, GUARDS, ResourceCheck
+else:  # Keep direct script invocation supported.
+    from validate_phase_two import CHILD, GUARDS, ResourceCheck
 
 ROOT = Path(__file__).resolve().parents[1]
 MANUSCRIPT = ROOT / "docs/examples/phase_three_manuscript.md"

@@ -1,14 +1,13 @@
 """Offline Retraction Watch Database Provider.
 
-Provides instant (<0.1ms) zero-network-latency DOI retraction checks using
-an in-memory normalized HashSet index backed by SQLite storage.
+Looks up retraction records by DOI using SQLite and an in-memory result cache.
 
 ⚠️  IMPORTANT — About the built-in seed data:
     The three records below are well-documented, publicly verifiable historic
     retraction cases included **only as demo fixtures** to make offline checks
     functional out-of-the-box.
 
-    For production use, supply a real Retraction Watch CSV export via:
+    To use a separate SQLite database with the retractions table schema:
         export RETRACTION_DB_PATH=/path/to/retraction_watch.db
 
     The built-in seed list is NOT a substitute for the full Retraction Watch
@@ -66,7 +65,6 @@ class OfflineRetractionDB:
 
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or os.environ.get("RETRACTION_DB_PATH", ":memory:")
-        self._retracted_set = set()
         self._records_map = {}
         self._conn = None
         self._initialization_error = None
@@ -75,20 +73,22 @@ class OfflineRetractionDB:
     def _init_db(self):
         try:
             self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-            cursor = self._conn.cursor()
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS retractions (
-                    doi TEXT PRIMARY KEY,
-                    title TEXT,
-                    journal TEXT,
-                    retraction_date TEXT,
-                    reason TEXT
-                )
-            """)
-            self._conn.commit()
-
-            # Seed standard known retractions
-            self.seed_known_retractions(KNOWN_RETRACTION_SEEDS)
+            try:
+                with self._conn:
+                    self._conn.execute("""CREATE TABLE IF NOT EXISTS retractions (
+                        doi TEXT PRIMARY KEY, title TEXT, journal TEXT, retraction_date TEXT, reason TEXT
+                    )""")
+                    # Existing tables may use a case-sensitive primary key.
+                    self._conn.execute("CREATE INDEX IF NOT EXISTS retractions_doi_nocase ON retractions (doi COLLATE NOCASE)")
+                self.seed_known_retractions(KNOWN_RETRACTION_SEEDS)
+            except sqlite3.OperationalError:
+                # A read-only catalog is sufficient for an audit. Read the actual
+                # schema and prefer its curated rows before adding demos in memory.
+                # An unreadable/malformed table still fails initialization below.
+                for demo in KNOWN_RETRACTION_SEEDS:
+                    doi = ReferenceResolver.normalize_doi(demo["doi"])
+                    record = self._stored_record(doi) or demo
+                    self._records_map[doi] = {**record, "source": "Offline Retraction Watch Index"}
         except Exception as e:
             logger.warning(
                 "[academic_guardrail] Failed to initialize SQLite RetractionDB (%s), "
@@ -97,29 +97,32 @@ class OfflineRetractionDB:
             self._initialization_error = e
             self.close()
 
+    def _stored_record(self, doi: str) -> Optional[Dict[str, Any]]:
+        row = self._conn.execute(
+            "SELECT title, journal, retraction_date, reason FROM retractions "
+            "WHERE doi = ? COLLATE NOCASE ORDER BY doi COLLATE BINARY LIMIT 1", (doi,)).fetchone()
+        return dict(zip(("title", "journal", "date", "reason"), row)) if row else None
+
     def seed_known_retractions(self, records: List[Dict[str, Any]]):
-        """Add missing demo records without overwriting a user's curated database."""
-        cursor = self._conn.cursor() if self._conn else None
-        for record in records:
-            doi = ReferenceResolver.normalize_doi(record.get("doi"))
-            if not doi:
-                continue
-            stored = dict(record)
-            if cursor:
-                cursor.execute(
-                    "INSERT OR IGNORE INTO retractions (doi, title, journal, retraction_date, reason) VALUES (?, ?, ?, ?, ?)",
-                    (doi, record.get("title", ""), record.get("journal", ""), record.get("date", ""), record.get("reason", "")))
-                row = cursor.execute(
-                    "SELECT doi, title, journal, retraction_date, reason FROM retractions WHERE doi = ?", (doi,)).fetchone()
-                stored = dict(zip(("doi", "title", "journal", "date", "reason"), row))
-            self._retracted_set.add(doi)
-            self._records_map[doi] = stored
-        if self._conn:
-            self._conn.commit()
+        """Only insert missing DOI identities, including in case-sensitive legacy tables."""
+        if self._conn is None:
+            raise ProviderError("OFFLINE_DB_UNAVAILABLE")
+        seeded = {}
+        with self._conn:
+            for record in records:
+                doi = ReferenceResolver.normalize_doi(record.get("doi"))
+                if not doi:
+                    continue
+                self._conn.execute(
+                    "INSERT INTO retractions (doi, title, journal, retraction_date, reason) "
+                    "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM retractions WHERE doi = ? COLLATE NOCASE)",
+                    (doi, record.get("title", ""), record.get("journal", ""), record.get("date", ""), record.get("reason", ""), doi))
+                seeded[doi] = {**self._stored_record(doi), "source": "Offline Retraction Watch Index"}
+        self._records_map.update(seeded)
 
     def check_doi(self, doi_str: str) -> Optional[Dict[str, Any]]:
         """Return a matching record; raise on storage errors rather than imply absence."""
-        if self._initialization_error is not None:
+        if self._conn is None:
             raise ProviderError("OFFLINE_DB_UNAVAILABLE") from self._initialization_error
         if not doi_str:
             return None
@@ -128,42 +131,17 @@ class OfflineRetractionDB:
         if not norm_doi:
             return None
 
-        if norm_doi in self._retracted_set:
-            info = self._records_map.get(norm_doi, {})
-            return self._with_evidence({
-                "matched": True,
-                "is_retracted": True,
-                "doi": norm_doi,
-                "title": info.get("title", f"Retracted Paper ({norm_doi})"),
-                "journal": info.get("journal", "Academic Journal"),
-                "reason": info.get("reason", "Retraction Notice Issued"),
-                "source": "Offline Retraction Watch Index"
-            })
-
-        # Query SQLite if not found in memory cache
-        if self._conn:
+        info = self._records_map.get(norm_doi)
+        if info is None:
             try:
-                cursor = self._conn.cursor()
-                cursor.execute("SELECT doi, title, journal, retraction_date, reason FROM retractions WHERE doi = ?", (norm_doi,))
-                row = cursor.fetchone()
-                if row:
-                    self._retracted_set.add(norm_doi)
-                    res = {
-                        "matched": True,
-                        "is_retracted": True,
-                        "doi": row[0],
-                        "title": row[1],
-                        "journal": row[2],
-                        "date": row[3],
-                        "reason": row[4],
-                        "source": "Offline Retraction Watch SQLite"
-                    }
-                    self._records_map[norm_doi] = res
-                    return self._with_evidence(res)
+                info = self._stored_record(norm_doi)
             except sqlite3.Error as exc:
                 raise ProviderError("OFFLINE_DB_UNAVAILABLE") from exc
-
-        return None
+            if info is None:
+                return None
+            info["source"] = "Offline Retraction Watch SQLite"
+            self._records_map[norm_doi] = info
+        return self._with_evidence({**info, "doi": norm_doi, "matched": True, "is_retracted": True})
 
     @staticmethod
     def _with_evidence(record):

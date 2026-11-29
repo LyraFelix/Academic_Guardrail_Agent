@@ -22,6 +22,7 @@ STOP -= {"rate", "rates", "level", "levels", "therapy"}
 STOP |= {"failed", "fails", "than", "less", "more", "least", "approximately", "about", "around"}
 ALIASES.update({"rates": "rate", "levels": "level", "therapy": "treatment"})
 OBSERVATION_TIME = re.compile(r"\b(?:after|before|at|within|during|for)\s+\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?|hours?)\b|\d+(?:\.\d+)?\s*(?:天|周|个月|年)(?:后|内|时)")
+ABBREVIATION = re.compile(r"\b(?:Dr|Mr|Ms|Mrs|Prof|e\.g|i\.e|vs)$", re.I)
 
 
 @dataclass(frozen=True)
@@ -58,8 +59,10 @@ def sentence_units(text: str, *, split_semicolons: bool = True) -> list[TextUnit
     boundaries = [0]
     punctuation = r"[。！？!?；;]" if split_semicolons else r"[。！？!?]"
     for match in re.finditer(punctuation + r"|\.(?!\d)(?=\s|$)|\n\s*\n", text):
-        prefix = text[:match.start()]
-        if match.group() == "." and re.search(r"\b(?:Dr|Mr|Ms|Mrs|Prof|e\.g|i\.e|vs)$", prefix, re.I):
+        start = match.start()
+        # 'Prof' is the longest abbreviation. One extra character covers the
+        # optional final newline accepted by the original end anchor.
+        if match.group() == "." and ABBREVIATION.search(text, max(0, start - 5), start):
             continue
         boundaries.append(match.end())
     boundaries.append(len(text))

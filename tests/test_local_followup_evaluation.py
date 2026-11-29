@@ -103,7 +103,7 @@ def fake_model(monkeypatch, runner, decisions, *, missing_usage=False, thread_na
         data = json.loads(prompt.split("SOURCE_DATA_JSON\n", 1)[1].split("\n\nPRIOR_JUDGMENT_JSON", 1)[0])
         stage = destination.name.split("_", 2)[-1]
         choice = decisions.get(stage, "SUPPORTED")
-        response = fixture_judgment(data, final=choice not in {"NEI", "NO_GAP", "BAD_GAP", "TOOLS", "DECISIVE"})
+        response = fixture_judgment(data, final=choice not in {"NEI", "NO_GAP", "BAD_GAP", "TOOLS", "DECISIVE", "NON_OBJECT"})
         response["client_model"] = MODEL
         response.update(suggested_revision=None, findings=[])
         if choice == "CONTRADICTED":
@@ -117,6 +117,8 @@ def fake_model(monkeypatch, runner, decisions, *, missing_usage=False, thread_na
             response["missing_evidence"] = []
         if choice == "BAD_GAP":
             response["missing_evidence"][0]["claim_part"] = "absent claim substring"
+        if choice == "NON_OBJECT":
+            response = ["valid JSON, invalid judgment shape"]
         receipt = {"requested_model": MODEL, "reasoning": REASONING, "elapsed_seconds": 0.5,
                    "returncode": 0, "error": None, "event_stream_valid": True, "response": response,
                    "thread_ids": [f"thread-{thread_namespace}{destination.name}"], "completed_turns": 1,
@@ -282,8 +284,8 @@ async def test_decisive_initial_is_carried_forward_but_direct_still_runs(materia
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial", ["NO_GAP", "BAD_GAP"])
-async def test_missing_or_invalid_gap_stays_in_denominator(material, monkeypatch, initial):
+@pytest.mark.parametrize("initial,prediction", [("NO_GAP", "NEI"), ("BAD_GAP", "NEI"), ("NON_OBJECT", "ERROR")])
+async def test_invalid_or_missing_initial_data_stays_in_denominator(material, monkeypatch, initial, prediction):
     _, prep, runner, scorer = modules()
     install_local_transport(monkeypatch, prep, runner)
     plan = await freeze(material, prep)
@@ -293,7 +295,7 @@ async def test_missing_or_invalid_gap_stays_in_denominator(material, monkeypatch
     result = scorer.score(run, material["gold"], material["root"] / "score.json")
     arm = result["arms"]["local_followup"]
     assert arm["metrics"]["total"] == 1
-    assert arm["metrics"]["confusion"]["SUPPORT"]["NEI"] == 1
+    assert arm["metrics"]["confusion"]["SUPPORT"][prediction] == 1
     assert arm["workflow_error_cases"] == 1
     assert arm["cost"]["model_calls"] == 1
     assert len(calls) == 3

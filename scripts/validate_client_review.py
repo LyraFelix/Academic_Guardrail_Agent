@@ -13,7 +13,10 @@ import sys
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from validate_phase_two import CHILD, GUARDS
+if __package__:
+    from .validate_phase_two import CHILD, GUARDS
+else:  # Keep direct script invocation supported.
+    from validate_phase_two import CHILD, GUARDS
 
 
 def save(path: Path, value):

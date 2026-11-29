@@ -118,11 +118,52 @@ def test_common_checker_binds_the_stored_packet_to_original_digest(tmp_path):
         load_frozen_packet(tmp_path, view)
 
 
+def test_paired_scoring_rechecks_archived_threads_before_opening_gold(tmp_path):
+    from benchmarks.datasets import sha256, write_json, write_records
+    from benchmarks.schema import GoldCase
+    from scripts.score_paired_review import score
+
+    run = tmp_path / "run"
+    run.mkdir()
+    gold_path = tmp_path / "gold.jsonl"
+    write_records(gold_path, [GoldCase(id="a", label="SUPPORT")])
+    schedule = [{"id": "a", "arm": arm} for arm in ARMS]
+    plan = {"protocol": "paired_source_review_v1", "schedule": schedule,
+            "model": "historical_model", "reasoning": "high", "expected_gold_sha256": sha256(gold_path)}
+    write_json(run / "plan.json", plan)
+    rows = []
+    for index, item in enumerate(schedule):
+        attempt = f"attempt_{index:03d}"
+        (run / attempt).mkdir()
+        write_json(run / attempt / "receipt.json", {"thread_ids": [attempt], "event_stream_valid": True,
+                   "tool_items": [], "error": None, "requested_model": plan["model"], "reasoning": plan["reasoning"],
+                   "response": {"conclusion": "SUPPORTED"}})
+        rows.append({**row("a", "SUPPORT"), **item, "attempt": attempt})
+    write_json(run / "rows.json", rows)
+    files = {path.relative_to(run).as_posix(): sha256(path) for path in run.rglob("*.json")}
+    manifest = {"status": "completed", "files": files, "plan_sha256": sha256(run / "plan.json"),
+                "model": plan["model"], "reasoning": plan["reasoning"], "cli_version": "fixture", "planned_decisions": 3,
+                "attempted": 3, "mcp_record_seconds": 0}
+    write_json(run / "manifest.json", manifest)
+    verified = score(run, gold_path, tmp_path / "complete.json")
+    assert all(arm["raw_accuracy"]["denominator"] == 1 for arm in verified["arms"].values())
+
+    name = "attempt_002/receipt.json"
+    receipt = json.loads((run / name).read_bytes())
+    receipt["thread_ids"] = ["attempt_000"]
+    write_json(run / name, receipt)
+    manifest["files"][name] = sha256(run / name)
+    write_json(run / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="thread reused"):
+        score(run, tmp_path / "gold_must_not_be_opened", tmp_path / "rejected.json")
+
+
 @pytest.mark.parametrize("failure,tool_items,stream_valid", [
     ("unexpected_tool_use", ["command_execution"], True),
     ("cli_or_turn_failure", ["command_execution"], True),
     ("timeout", ["command_execution"], True),
     ("timeout", [], False),
+    ("reused_thread", [], True),
 ])
 def test_one_tool_violation_stops_before_the_next_batch(tmp_path, monkeypatch, failure, tool_items, stream_valid):
     from scripts import run_paired_review as runner
@@ -138,15 +179,21 @@ def test_one_tool_violation_stops_before_the_next_batch(tmp_path, monkeypatch, f
     monkeypatch.setattr(runner.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="test CLI"))
     calls = []
 
+    async def unexpected_record(*args):
+        pytest.fail("An isolated-run failure must stop before MCP recording")
+
+    monkeypatch.setattr(runner, "record_mcp", unexpected_record)
+
     def fake_invoke(prompt, schema, destination, timeout):
         calls.append(destination.name)
         failed = destination.name == "attempt_000"
-        return {"error": failure if failed else None,
+        return {"error": failure if failed and failure != "reused_thread" else None,
+                "thread_ids": ["shared" if failure == "reused_thread" else destination.name],
                 "tool_items": tool_items if failed else [], "event_stream_valid": stream_valid if failed else True,
                 "response": judgment(value).model_dump(), "elapsed_seconds": 1, "usage": None}
 
     monkeypatch.setattr(runner, "invoke", fake_invoke)
-    with pytest.raises(RuntimeError, match="Isolation"):
+    with pytest.raises(RuntimeError, match="Isolation|thread reused"):
         runner.run(tmp_path / "plan.json", tmp_path / "batch", tmp_path / "run")
     assert sorted(calls) == ["attempt_000", "attempt_001", "attempt_002"]
     manifest = json.loads((tmp_path / "run/manifest.json").read_text(encoding="utf-8"))
@@ -184,7 +231,8 @@ def test_real_plan_roundtrip_preserves_prompt_bytes_on_windows(tmp_path):
         load_plan(plan_dir / "plan.json", batch)
 
 
-def test_timeout_keeps_unreadable_events_as_an_isolation_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("event_output", [b'{"type":"item.started"', b'[]', b'{"type":"item.started","item":42}'])
+def test_timeout_keeps_unreadable_events_as_an_isolation_failure(tmp_path, monkeypatch, event_output):
     from scripts import codex_review_client as client
     import subprocess
 
@@ -192,7 +240,7 @@ def test_timeout_keeps_unreadable_events_as_an_isolation_failure(tmp_path, monke
     monkeypatch.setattr(client.tempfile, "tempdir", str(tmp_path))
 
     def fail(*args, **kwargs):
-        raise subprocess.TimeoutExpired("codex", 1, output=b'{"type":"item.started"', stderr=b'')
+        raise subprocess.TimeoutExpired("codex", 1, output=event_output, stderr=b'')
 
     monkeypatch.setattr(client.subprocess, "run", fail)
     result = client.invoke("Synthetic text", {"type": "object"}, tmp_path / "attempt", timeout=1)

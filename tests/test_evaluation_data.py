@@ -82,6 +82,47 @@ def test_archive_checksum_is_enforced(tmp_path):
         prepare_scifact(archive, tmp_path / "prepared", source=source)
 
 
+def test_preserved_archive_is_the_snapshot_used_to_prepare_the_dataset(tmp_path, monkeypatch):
+    from benchmarks import datasets
+
+    archive = tmp_path / "source.tar.gz"
+    source = make_archive(archive)
+    original = archive.read_bytes()
+    write_dataset = datasets._write_dataset
+
+    def replace_source_after_parsing(*args, **kwargs):
+        archive.write_bytes(b"replacement from another process")
+        return write_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(datasets, "_write_dataset", replace_source_after_parsing)
+    destination = tmp_path / "prepared"
+    prepare_scifact(archive, destination, source=source)
+    assert (destination / "source.tar.gz").read_bytes() == original
+    (destination / "source.tar.gz").write_bytes(b"damaged retained source")
+    load_inputs(destination)  # The predictor never opens the label-containing archive.
+    with pytest.raises(ValueError, match="archive checksum"):
+        load_gold(destination)
+
+
+def test_dataset_json_uses_portable_paths_and_lf_for_hashes(tmp_path, monkeypatch):
+    from benchmarks import datasets
+
+    fixture = Path("tests/fixtures/semantic_cases.json")
+    original = (datasets.ROOT / fixture).read_text(encoding="utf-8")
+    files = []
+    for name, newline in (("windows", "\r\n"), ("unix", "\n")):
+        root = tmp_path / name
+        (root / fixture).parent.mkdir(parents=True)
+        (root / fixture).write_text(original, encoding="utf-8", newline=newline)
+        monkeypatch.setattr(datasets, "ROOT", root)
+        destination = root / "prepared"
+        prepare_regression(destination)
+        files.append([(destination / path).read_bytes() for path in ("inputs.jsonl", "gold.jsonl", "manifest.json")])
+        assert load_inputs(destination)[1]["source"]["file"] == "tests/fixtures/semantic_cases.json"
+    assert all(b"\r" not in content for content in files[0])
+    assert files[0] == files[1]
+
+
 def test_changed_prepared_data_is_not_silently_reused(tmp_path):
     destination = tmp_path / "prepared"
     prepare_regression(destination)

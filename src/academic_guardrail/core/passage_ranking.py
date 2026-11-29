@@ -8,6 +8,10 @@ from academic_guardrail.core.passage_structure import passage_structures
 from academic_guardrail.core.search_view import search_view, whole_term_pattern
 
 
+_FUNCTION_WORDS = frozenset(
+    "a an the at by for from in of on to with and or is are was were it its our their this that".split())
+
+
 @dataclass
 class _Matches:
     spans: list[list[tuple[int, int]]]
@@ -34,7 +38,7 @@ def _search_queries(terms):
     return queries
 
 
-def _nearby_phrase(view, parts):
+def _nearby_spans(view, parts):
     # Move the right edge across the text. Remember the latest occurrence of
     # each word whose end is already inside the window (either order is fine).
     events = sorted((end, start, word) for word, pattern in enumerate(parts)
@@ -43,8 +47,54 @@ def _nearby_phrase(view, parts):
     for end, start, word in events:
         latest[word] = max(start, latest.get(word, -1))
         if len(latest) == len(parts) and end - min(latest.values()) <= 120:
-            return True
-    return False
+            yield min(latest.values()), end
+
+
+def _word_forms(word):
+    """Only regular English singular/plural spellings, never arbitrary word stems."""
+    if len(word) < 4 or word.endswith(("us", "is", "ous")):
+        return (word,)
+    if word.endswith("ies") and len(word) > 4:
+        other = word[:-3] + "y"
+    elif word.endswith(("ches", "shes", "sses", "xes", "zes")):
+        other = word[:-2]
+    elif word.endswith("s") and not word.endswith("ss"):
+        other = word[:-1]
+    elif word.endswith("y") and word[-2] not in "aeiou":
+        other = word[:-1] + "ies"
+    elif word.endswith(("ch", "sh", "ss", "x", "z")):
+        other = word + "es"
+    else:
+        other = word + "s"
+    return tuple(sorted((word, other)))
+
+
+def _fallback_phrases(terms):
+    """Require at least two different content words from one plain English phrase."""
+    phrases = {}
+    for term in terms:
+        if not re.fullmatch(r"[A-Za-z]+(?:\s+[A-Za-z]+){1,5}", term.strip()):
+            continue
+        words = {_word_forms(word) for word in term.lower().split() if word not in _FUNCTION_WORDS}
+        key = tuple(sorted(words))
+        if len(key) >= 2 and key not in phrases:
+            patterns = []
+            for forms in key:
+                alternatives = [whole_term_pattern(form, normalized=True).pattern for form in forms]
+                patterns.append(re.compile("|".join(alternatives), re.I))
+            phrases[key] = patterns
+    return list(phrases.values())
+
+
+def _shingles(view):
+    words = re.findall(r"\w+", view.text.replace("\u00ad", ""))
+    return set(zip(words, words[1:], words[2:])) or {tuple(words)}
+
+
+def _fallback_matches(passage, phrases):
+    view = search_view(passage.text)
+    spans = [list(_nearby_spans(view, parts)) for parts in phrases]
+    return _Matches(spans, set(), _shingles(view) if any(spans) else set())
 
 
 def _passage_matches(passage, queries, weighted):
@@ -53,10 +103,9 @@ def _passage_matches(passage, queries, weighted):
     near, shingles = set(), set()
     if weighted and any(spans):
         for term, (_, parts) in enumerate(queries):
-            if parts and not spans[term] and _nearby_phrase(view, parts):
+            if parts and not spans[term] and any(_nearby_spans(view, parts)):
                 near.add(term)
-        words = re.findall(r"\w+", view.text.replace("\u00ad", ""))
-        shingles = set(zip(words, words[1:], words[2:])) or {tuple(words)}
+        shingles = _shingles(view)
     return _Matches(spans, near, shingles)
 
 
@@ -66,18 +115,21 @@ def _literal_order(matches):
                   key=lambda i: (-sum(bool(n) for n in counts[i]), -sum(counts[i]), i))
 
 
-def _scores(matches, candidates):
+def _scores(matches, candidates, lengths=None):
     n = len(matches)
     weights = []
     for term in range(len(matches[0].spans)):
         frequency = sum(bool(match.spans[term]) or term in match.nearby_phrases for match in matches)
         weights.append(math.log1p((n - frequency + 0.5) / (frequency + 0.5)))
     scores = {}
+    average = (sum(lengths) / n or 1) if lengths else 1
     for i in candidates:
         match = matches[i]
         # BM25-style inverse passage frequency and saturating term counts.
         counts = [len(spans) for spans in match.spans]
-        score = sum(weight * (2 * count / (1 + count)) for weight, count in zip(weights, counts))
+        # Standard BM25 length normalization for the word-form fallback.
+        norm = 0.25 + 0.75 * lengths[i] / average if lengths else 1
+        score = sum(weight * (2 * count / (norm + count)) for weight, count in zip(weights, counts))
         score += sum(0.5 * weights[term] for term in match.nearby_phrases)
         scores[i] = score
     return weights, scores
@@ -126,9 +178,14 @@ def rank_passages(passages, terms, mode, max_hits):
     weighted = mode != "normalized"
     matches = [_passage_matches(passage, queries, weighted) for passage in passages]
     candidates = _literal_order(matches)
+    lengths = None
+    if weighted and not candidates and (phrases := _fallback_phrases(terms)):
+        matches = [_fallback_matches(passage, phrases) for passage in passages]
+        candidates = _literal_order(matches)
+        lengths = [len(passage.text.split()) for passage in passages]
     if not weighted or not candidates:
         return candidates, {}
-    weights, scores = _scores(matches, candidates)
+    weights, scores = _scores(matches, candidates, lengths)
     links = {}
     if mode == "structural":
         bonuses, links = _structure_links(passages, matches, weights)

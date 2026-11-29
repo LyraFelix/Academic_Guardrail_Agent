@@ -69,3 +69,35 @@ def test_same_claim_part_cannot_be_both_supported_and_contradicted():
     with pytest.raises(ValueError, match="one finding"):
         validate_client_judgment(value, judgment(value, conclusion="CONTRADICTED",
                                                 findings=findings() + findings("SUPPORTS")))
+
+
+def test_versioned_manuscript_needs_a_finding_for_this_source():
+    value = packet().model_copy(update={"reference": {"manuscript_occurrence": {"clause_review_version": 1}}})
+    with pytest.raises(ValueError, match="findings"):
+        validate_client_judgment(value, judgment(value, findings=[]))
+
+
+def test_manuscript_finding_uses_enough_context_to_locate_a_repeated_phrase():
+    value = packet().model_copy(update={"claim": "Adults improved [1], but adults noted a gap and Adults improved [2]."})
+    item = {"claim_part": "Adults improved", "relation": "SUPPORTS", "evidence_ids": ["e1"],
+            "reason": "The first paper reports the result."}
+    candidate = judgment(value, findings=[item])
+    assert validate_client_judgment(value, candidate)["judgment"]["findings"][0]["claim_part"] == "Adults improved"
+    value.reference = {"manuscript_occurrence": {"clause_review_version": 1}}
+    with pytest.raises(ValueError, match="more context"):
+        validate_client_judgment(value, candidate)
+    for part in ("[1]", ","):
+        with pytest.raises(ValueError, match="claim text"):
+            validate_client_judgment(value, judgment(value, findings=[{**item, "claim_part": part}]))
+    located = judgment(value, findings=[{**item, "claim_part": "Adults improved [1]"}])
+    assert validate_client_judgment(value, located)["judgment"]["conclusion"] == "SUPPORTED"
+
+
+def test_author_spans_are_exact_and_separate_from_the_source_claim():
+    value = packet()
+    candidate = judgment(value, conclusion="CONTRADICTED", findings=findings(), author_parts=["The effect lasts ten years."])
+    result = validate_client_judgment(value, candidate)
+    assert result["judgment"]["author_parts"] == ["The effect lasts ten years."]
+    for parts in (["An invented phrase"], [""], ["effect lasts", "effect lasts"], ["increases mortality"]):
+        with pytest.raises(ValueError, match="author_parts"):
+            validate_client_judgment(value, judgment(value, conclusion="CONTRADICTED", findings=findings(), author_parts=parts))

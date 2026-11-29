@@ -14,28 +14,13 @@ from benchmarks.local_followup_evaluation import (
     check_packet, file_hashes, inspect_receipt, load_packet_view, load_plan, second_prompt, verify_imported_core,
 )
 from scripts.client_review_batch import call, now, server
-from scripts.codex_review_client import invoke
+from scripts.codex_review_client import check_isolation, invoke
 from scripts.validate_local_followup import complete_packet
 
 
 def cli_version():
     return subprocess.run(["codex", "--version"], capture_output=True, text=True,
                           check=True, timeout=15).stdout.strip()
-
-
-def check_isolation(receipts, seen_threads):
-    for receipt in receipts:
-        if receipt.get("tool_items") or receipt.get("event_stream_valid") is not True or receipt.get("error") in {
-                "unexpected_tool_use", "invalid_event_stream"}:
-            raise RuntimeError("Isolation could not be verified; stop before further model calls")
-        threads = receipt.get("thread_ids", [])
-        if len(threads) != len(set(threads)) or any(thread in seen_threads for thread in threads):
-            raise RuntimeError("CLI thread reused; stop before further model calls")
-        if receipt.get("error") is None and len(threads) != 1:
-            raise RuntimeError("Successful invocation lacks one isolated CLI thread")
-        seen_threads.update(threads)
-    if all(receipt.get("error") for receipt in receipts):
-        raise RuntimeError("All concurrent attempts failed; stop before further model calls")
 
 
 async def record_valid(session, runtime, view, receipt, inspection, log):
@@ -150,8 +135,8 @@ async def run_async(plan_path, output, timeout=180, *, seen_threads=None):
                                "unresolved_initial": initial["prediction"] in {"NEI", "ABSTAIN"},
                                "lookup_requested": False, "retrieval_status": "NOT_REQUESTED",
                                "query_terms": [], "added_evidence_ids": [], "timings": timings}
-                    response = first.get("response") or {}
-                    gaps = response.get("missing_evidence", [])
+                    response = first.get("response")
+                    gaps = response.get("missing_evidence", []) if isinstance(response, dict) else []
                     outcome["declared_gap_count"] = len(gaps) if isinstance(gaps, list) else 0
                     followup = None
                     if outcome["unresolved_initial"]:

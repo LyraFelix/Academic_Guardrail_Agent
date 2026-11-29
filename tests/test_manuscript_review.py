@@ -3,6 +3,8 @@
 import hashlib
 import json
 from pathlib import Path
+import re
+from xml.etree import ElementTree
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -10,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from academic_guardrail import mcp_server as mcp
 from academic_guardrail.core.manuscript_report import save_manuscript_report
 from academic_guardrail.core.ref_store import LocalRefStore
-from academic_guardrail.core.review_store import ReviewStore
+from academic_guardrail.core.review_store import ReviewStore, content_digest
 from tests.test_claim_review import judgment
 from tests.test_local_followup import PAPER
 
@@ -35,8 +37,153 @@ def draft(tmp_path):
 async def save_row(row, **changes):
     packet = ReviewStore().load_packet(row["packet_id"])
     unit = next((item for item in packet.evidence if "mortality was reduced" in item.text), packet.evidence[0])
-    fields = {"quotes": [{"evidence_id": unit.id, "quote": unit.text}], **changes}
+    relation = {"SUPPORTED": "SUPPORTS", "CONTRADICTED": "CONTRADICTS", "NOT_ENOUGH_EVIDENCE": "NOT_ADDRESSED",
+                "UNCERTAIN": "UNCLEAR"}[changes.get("conclusion", "SUPPORTED")]
+    fields = {"quotes": [{"evidence_id": unit.id, "quote": unit.text}],
+              "findings": [{"claim_part": packet.claim, "relation": relation, "evidence_ids": [unit.id],
+                            "reason": "The test client compares the cited statement to this passage."}], **changes}
     return await mcp.record_claim_review(packet.packet_id, judgment(packet, **fields), row["packet_sha256"])
+
+
+@pytest.mark.asyncio
+async def test_new_manuscript_declares_clause_contract_and_rejects_unscoped_review(draft):
+    document, refs, _ = draft
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs))
+    row = queue["occurrences"][0]
+    packet = ReviewStore().load_packet(row["packet_id"])
+    page = await mcp.read_claim_evidence(row["packet_id"])
+    assert queue.get("clause_review_version") == 1
+    assert packet.reference["manuscript_occurrence"].get("clause_review_version") == 1
+    assert page.get("clause_review_version") == 1 and page["citation_id"] == row["citation_id"]
+    assert "author_parts" in queue["instructions"] and "author_parts" in packet.instructions
+    with pytest.raises(ToolError, match="findings"):
+        await save_row(row, findings=[])
+    assert not ReviewStore().manuscript_review_ids(queue["manuscript_id"])
+    downgraded = dict(packet.reference["manuscript_occurrence"])
+    downgraded.pop("clause_review_version")
+    with pytest.raises(ValueError, match="saved manuscript occurrence"):
+        ReviewStore().check_current_manuscript(downgraded)
+
+
+def _cards(path):
+    source = path.read_text(encoding="utf-8")
+    return [ElementTree.fromstring(card) for card in re.findall(r'<article class="citation-card".*?</article>', source, re.S)]
+
+
+@pytest.mark.asyncio
+async def test_compound_claim_links_each_papers_clauses_to_its_own_evidence(tmp_path, make_text_pdf):
+    refs = tmp_path / "papers"
+    refs.mkdir()
+    first, second = (refs / "paper #1.pdf", refs / "paper #2.pdf")
+    for source, title, doi in ((first, "First Study", "10.1234/first"), (second, "Second Study", "10.1234/second")):
+        make_text_pdf(source, [f"{title}\nJane Doe\n2024\nDOI: {doi}\n\nAbstract\nThe study enrolled adults.",
+                               "Results\nThe measured effect decreased by 25%."])
+    author = "we infer <script>ours()</script>"
+    claim = f"Adults studied by Doe [1] and Lee [2] showed a decrease for Doe but an increase over ten years for Lee, so {author}."
+    document = tmp_path / "draft.md"
+    document.write_text(f"{claim}\n\n{claim}\n\n## References\n[1] Doe. First Study[J]. 2024. doi: 10.1234/first\n"
+                        "[2] Doe. Second Study[J]. 2024. doi: 10.1234/second\n", encoding="utf-8")
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs))
+    assert [row["claim"] for row in queue["occurrences"]] == [claim] * 4
+    assert [row.get("sentence_start") for row in queue["occurrences"]] == [0, 0, len(claim) + 2, len(claim) + 2]
+    for index, row in enumerate(queue["occurrences"][:2]):
+        packet = ReviewStore().load_packet(row["packet_id"])
+        adults = next(e for e in packet.evidence if "enrolled adults" in e.text)
+        result = next(e for e in packet.evidence if "decreased by" in e.text)
+        assert adults.location.page == 1 and result.location.page == 2
+        findings = [{"claim_part": "Adults studied", "relation": "SUPPORTS", "evidence_ids": [adults.id],
+                     "reason": "Both cited studies enrolled adults."}]
+        if index == 0:
+            findings.append({"claim_part": "a decrease for Doe", "relation": "SUPPORTS", "evidence_ids": [result.id],
+                             "reason": "The first study reports the decrease."})
+        else:
+            findings.extend([{"claim_part": "an increase", "relation": "CONTRADICTS", "evidence_ids": [result.id],
+                              "reason": "The observed direction was <lower>."},
+                             {"claim_part": "over ten years", "relation": "NOT_ADDRESSED", "evidence_ids": [],
+                              "reason": "The packet supplies no ten-year follow-up."}])
+        rationale = findings[-1]["reason"] if index == 0 else "The observed change opposes the second assertion."
+        await save_row(row, conclusion="SUPPORTED" if index == 0 else "CONTRADICTED", findings=findings, rationale=rationale,
+                       author_parts=[author], quotes=[{"evidence_id": e.id, "quote": e.text} for e in (adults, result)])
+    output = tmp_path / "compound.html"
+    report = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(output))
+    assert report["current_conclusion_counts"] == {"SUPPORTED": 1, "CONTRADICTED": 1, "NOT_ENOUGH_EVIDENCE": 0, "UNCERTAIN": 0}
+    cards = _cards(output)
+    for index, (card, source) in enumerate(zip(cards[:2], (first, second)), 1):
+        assert card.find("./blockquote[@class='claim-quote']").text == claim
+        section = card.find("./section[@class='occurrence-review']")
+        assert f"文献 [{index}]" in "".join(section.itertext())
+        assert section.find("./div[@class='author-parts']/ul/li").text == author
+        listed = section.findall("./ol[@class='clause-findings']/li")
+        assert listed[0].find("blockquote").text == "Adults studied"
+        assert [item.get("data-relation") for item in listed] == (["SUPPORTS", "SUPPORTS"] if index == 1
+                                                                 else ["SUPPORTS", "CONTRADICTS", "NOT_ADDRESSED"])
+        for item, page in zip(listed, (1, 2)):
+            anchor = item.find(".//a[@class='finding-quote']")
+            target = card.find(f".//figure[@id='{anchor.get('href')[1:]}']")
+            assert target is not None and anchor.text in "".join(target.itertext())
+            assert item.find(".//a[@class='source-link']").get("href") == source.as_uri() + f"#page={page}"
+        if index == 2:
+            assert section.find("./p[@class='review-rationale']").text == "The observed change opposes the second assertion."
+            assert listed[2].find(".//a") is None
+            assert "证据不足" in "".join(listed[2].itertext()) and "<lower>" in "".join(listed[1].itertext())
+        else:
+            assert section.find("./p[@class='review-rationale']") is None
+            assert section.find(".//details//p[@class='review-rationale']").text == "The first study reports the decrease."
+        assert not card.findall(".//script")
+    for card, expected_target in zip(cards, (2, 1, 4, 3)):
+        siblings = card.findall(".//nav[@aria-label='同句其他引用']/a")
+        assert [link.get("href") for link in siblings] == [f"#record-{expected_target}"]
+    assert all(not card.findall(".//li[@data-relation]") for card in cards[2:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_findings", [False, True])
+async def test_legacy_unscoped_judgment_keeps_its_digest_and_has_a_neutral_scope(draft, tmp_path, old_findings):
+    document, refs, _ = draft
+    queue = await mcp.prepare_manuscript_review(str(document), str(refs))
+    current = ReviewStore()
+    snapshot = current.load_manuscript(queue["manuscript_id"])
+    snapshot.pop("clause_review_version")
+    for item in snapshot["report"]["results"]:
+        if item.get("claim"):
+            item["claim"].pop("sentence_start", None)
+    for old_row in snapshot["packets"].values():
+        old_row.pop("sentence_start", None)
+    row = next(iter(snapshot["packets"].values()))
+    packet = current.load_packet(row["packet_id"])
+    packet.reference["manuscript_occurrence"].pop("clause_review_version")
+    old = ReviewStore(tmp_path / "legacy")
+    row["packet_sha256"] = old.save_packet(packet)
+    context = current.load_context(packet.packet_id).model_copy(update={"packet_sha256": row["packet_sha256"]})
+    old.save_context(context)
+    old.save_manuscript(snapshot)
+    quote = packet.evidence[0]
+    findings = ([{"claim_part": packet.claim, "relation": "SUPPORTS", "reason": "Earlier client's reading.",
+                  "evidence_ids": [quote.id]}] if old_findings else [])
+    saved = old.record(packet.packet_id, judgment(packet, quotes=[{"evidence_id": quote.id, "quote": quote.text}],
+                                                  findings=findings), row["packet_sha256"])
+    path = Path(saved["record_path"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["judgment"].pop("author_parts")
+    record.pop("review_sha256")
+    record["review_sha256"] = content_digest(record)
+    path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    original = path.read_bytes()
+    output = tmp_path / "old.html"
+    report = save_manuscript_report(old, queue["manuscript_id"], str(output))
+    assert report["current_conclusion_counts"]["SUPPORTED"] == 1 and path.read_bytes() == original
+    card = _cards(output)[0]
+    visible = card.find("./section[@class='occurrence-review']")
+    scope_label = "逐篇归属未记录" if old_findings else "分句范围未记录"
+    if old_findings:
+        assert visible.find("./ol[@class='clause-findings']/li/blockquote").text == packet.claim
+        assert visible.find("./ol[@class='clause-findings']/li/span").get("data-tone") != "pass"
+    else:
+        assert visible.find(".//ol[@class='clause-findings']") is None
+    assert scope_label in visible.find("./div[@class='verdict-heading']/h4").text
+    assert visible.find("./div[@class='verdict-heading']/span").get("data-tone") != "pass"
+    assert f'aria-label="01 · {scope_label}"' in output.read_text(encoding="utf-8")
+    assert old.load_review(saved["review_id"])["review_sha256"] == record["review_sha256"]
 
 
 @pytest.mark.asyncio
@@ -145,6 +292,10 @@ async def test_crosswiring_repeated_claims_sessions_and_followups_is_rejected(dr
     before = await save_row(one, conclusion="NOT_ENOUGH_EVIDENCE", missing_evidence=[{
         "kind": "RESULT", "claim_part": "mortality", "question": "What result was reported?", "search_terms": ["mortality"]}])
     child = await mcp.follow_up_local_claim(before["review_id"], before["review_sha256"])
+    assert child["clause_review_version"] == 1 and child["citation_id"] == one["citation_id"]
+    assert "author_parts" in child["instructions"]
+    with pytest.raises(ToolError, match="findings"):
+        await save_row(child, findings=[])
     midway = await mcp.generate_manuscript_review_report(queue["manuscript_id"], str(tmp_path / "midway.html"))
     assert midway["pending_followup_count"] == 1 and midway["occurrences"][0]["review_id"] == before["review_id"]
     assert midway["occurrences"][0]["followup"]["packet_id"] == child["packet_id"]
@@ -202,6 +353,7 @@ async def test_changed_files_keep_history_and_block_new_judgments(draft, tmp_pat
     assert "data-review-outcome='HISTORICAL'" in html and "data-review-outcome='SUPPORTED'" not in html
     assert 'aria-label="01 · 待重审"' in html and 'aria-label="01 · 支持"' not in html
     assert 'value="HISTORICAL"' in html and saved["quotes"][0]["quote"] in html
+    assert (source.as_uri() in html) == (changed == "manuscript")
 
 
 @pytest.mark.asyncio

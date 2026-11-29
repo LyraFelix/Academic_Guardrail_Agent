@@ -246,6 +246,86 @@ def test_extracted_text_hash_mismatch_blocks_lookup(tmp_path):
         search_local_evidence(source, ["treatment"])
 
 
+def test_concurrent_occurrences_share_only_verified_source_passages(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import patch
+    from academic_guardrail.core import local_evidence
+
+    path, record = write_paper(tmp_path, "The sample responded to treatment.")
+    source = local_evidence.snapshot_for_record(record, str(tmp_path))
+    barrier = Barrier(4)
+
+    def lookup(_):
+        barrier.wait(timeout=10)
+        return local_evidence.search_local_evidence(source, ["treatment"])
+
+    with patch.object(LocalRefStore, "extract_paper_record", autospec=True,
+                      side_effect=LocalRefStore.extract_paper_record) as parse, \
+            patch.object(local_evidence, "rank_passages", wraps=local_evidence.rank_passages) as rank:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(lookup, range(4)))
+        assert all(result == results[0] for result in results)
+        assert parse.call_count == rank.call_count == 1
+        results[0].passages[0].text = "edited in a client"
+        results[0].passages[0].location.char_start = -100
+        assert local_evidence.search_local_evidence(source, ["treatment"]) == results[1]
+        assert local_evidence.search_local_evidence(source, ["responded"]).matched_passages
+        assert parse.call_count == 1 and rank.call_count == 2
+
+    for field, invalid in (("text_sha256", "0" * 64), ("doi", "10.1111/other"), ("title", "Wrong")):
+        with pytest.raises(ValueError, match="text|identity"):
+            local_evidence.search_local_evidence(source.model_copy(update={field: invalid}), ["treatment"])
+    twin = tmp_path / "another.txt"
+    twin.write_bytes(path.read_bytes())
+    other = local_evidence.search_local_evidence(source.model_copy(update={"path": str(twin)}), ["treatment"])
+    assert all(p.location.file_path == str(twin) for p in other.passages)
+    path.write_bytes(path.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="CHANGED"):
+        local_evidence.search_local_evidence(source, ["treatment"])
+
+
+def test_source_and_query_cache_eviction_preserves_the_search(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from unittest.mock import patch
+    from academic_guardrail.core import local_evidence
+
+    path, record = write_paper(tmp_path, "The sample responded to treatment.")
+    first = local_evidence.snapshot_for_record(record, str(tmp_path))
+    twin = tmp_path / "second.txt"
+    twin.write_bytes(path.read_bytes())
+    second = first.model_copy(update={"path": str(twin)})
+    monkeypatch.setattr(local_evidence, "_pools", OrderedDict())
+    monkeypatch.setattr(local_evidence, "_MAX_PAPERS", 1)
+    monkeypatch.setattr(local_evidence, "_MAX_QUERIES_PER_PAPER", 1)
+    with patch.object(LocalRefStore, "extract_paper_record", autospec=True,
+                      side_effect=LocalRefStore.extract_paper_record) as parse, \
+            patch.object(local_evidence, "rank_passages", wraps=local_evidence.rank_passages) as rank:
+        original = local_evidence.search_local_evidence(first, ["treatment"])
+        local_evidence.search_local_evidence(first, ["sample"])
+        assert local_evidence.search_local_evidence(first, ["treatment"]) == original
+        assert parse.call_count == 1 and rank.call_count == 3
+        local_evidence.search_local_evidence(second, ["treatment"])
+        assert local_evidence.search_local_evidence(first, ["treatment"]) == original
+        assert parse.call_count == 3 and rank.call_count == 5
+
+
+@pytest.mark.parametrize("field", ["filepath", "source_sha256"])
+def test_parser_must_return_the_same_file_binding_before_caching(tmp_path, field):
+    from unittest.mock import patch
+    from academic_guardrail.core import local_evidence
+
+    _, record = write_paper(tmp_path, "The sample responded to treatment.")
+    source = local_evidence.snapshot_for_record(record, str(tmp_path))
+    other = str(tmp_path / "replaced.txt") if field == "filepath" else "0" * 64
+    rebound = record.model_copy(update={field: other})
+    with patch.object(LocalRefStore, "extract_paper_record", side_effect=[rebound, record]) as parse:
+        with pytest.raises(ValueError, match="binding"):
+            local_evidence.search_local_evidence(source, ["treatment"])
+        assert local_evidence.search_local_evidence(source, ["treatment"]).matched_passages
+        assert parse.call_count == 2
+
+
 def test_raw_byte_change_is_detected_even_when_extracted_text_is_identical(tmp_path):
     from academic_guardrail.core.local_evidence import snapshot_for_record, source_status
 

@@ -1,7 +1,5 @@
 """Tests for document parser."""
 
-import os
-import pytest
 from academic_guardrail.core.parser import DocumentParser
 
 

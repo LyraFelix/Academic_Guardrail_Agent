@@ -14,7 +14,7 @@ from academic_guardrail.core.passages import build_passages
 from academic_guardrail.core.ref_resolver import ReferenceResolver
 from academic_guardrail.core.text_extraction import read_document
 
-ABSTRACT = re.compile(r"(?im)^[ \t]*(?:abstract|摘要)[ \t]*[:：]?[ \t]*\n?")
+ABSTRACT = re.compile(r"(?im)^[ \t]*(?:abstract\b|摘要)[ \t]*[:：]?[ \t]*\n?")
 SECTION = re.compile(r"(?im)^[ \t]*(?:\d+[.)]?\s+)?(?:introduction|methods|results|discussion|引言|方法|结果|讨论)\b")
 # PDF line wrapping can place an ordinary word such as "results" at line start.
 # Unnumbered headings must occupy the whole line. Numbered headings may have

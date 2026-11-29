@@ -16,7 +16,7 @@ class TestChineseClaimAlignment:
         claim = "人工智能显著提升了企业生产效率"
         abstract = "本研究发现人工智能技术的应用显著提升了企业的生产效率和产出水平"
         res = evaluator.evaluate_alignment(claim, abstract)
-        score, reason, _, alignment_state = res[0], res[1], res[2], res[3]
+        score, _, _, alignment_state, _ = res
         assert score >= 0.20
         assert alignment_state == "REVIEW_REQUIRED"  # Additional outcome/modifiers.
 
@@ -25,7 +25,7 @@ class TestChineseClaimAlignment:
         claim = "人工智能增加了失业率"
         abstract = "研究表明人工智能并未增加失业率，反而降低了结构性失业"
         res = evaluator.evaluate_alignment(claim, abstract)
-        score, reason, _, alignment_state = res[0], res[1], res[2], res[3]
+        _, reason, _, alignment_state, _ = res
         assert alignment_state == "POTENTIAL_CONFLICT"
         assert "肯定/否定差异" in reason
 

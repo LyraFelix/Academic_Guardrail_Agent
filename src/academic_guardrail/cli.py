@@ -1,14 +1,26 @@
 """CLI interface for academic-guardrail tool."""
 
+import asyncio
 import os
 import sys
-import asyncio
 import webbrowser
+from pathlib import Path
+from typing import Optional
+
 import click
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
-from pathlib import Path
+
+from academic_guardrail.core.models import RiskLevel
+from academic_guardrail.core.reporter import ReportGenerator, write_static_report
+from academic_guardrail.core.result_formatter import (
+    citation_from_text,
+    format_counts,
+    format_diagnostic,
+    format_result,
+)
+from academic_guardrail.core.service import AuditService
 
 # Reconfigure stdout/stderr encoding for Windows terminals
 if sys.platform == "win32":
@@ -19,13 +31,6 @@ if sys.platform == "win32":
         pass
 
 console = Console(force_terminal=True)
-
-from typing import Optional
-from academic_guardrail.core.reporter import ReportGenerator, write_static_report
-from academic_guardrail.core.models import RiskLevel
-from academic_guardrail.core.service import AuditService
-from academic_guardrail.core.result_formatter import citation_from_text, format_result, format_counts, format_diagnostic
-
 
 @click.group()
 def main():

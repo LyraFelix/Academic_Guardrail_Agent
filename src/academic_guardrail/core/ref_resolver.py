@@ -3,6 +3,7 @@
 import re
 import difflib
 from typing import List, Dict, Any, Optional, Tuple
+from academic_guardrail.core.identifiers import normalize_doi
 from academic_guardrail.core.models import Citation
 from academic_guardrail.core.config import GuardrailConfig
 
@@ -97,7 +98,10 @@ class ReferenceResolver:
     def _calc_author_score(self, cit: Citation, candidate: Dict[str, Any]) -> float:
         c_authors = self._clean_tokens(" ".join(cit.authors) if isinstance(cit.authors, list) else (cit.raw_text or ""))
         cand_authors_raw = candidate.get("authors") or candidate.get("author") or []
-        cand_authors = self._clean_tokens(" ".join(cand_authors_raw) if isinstance(cand_authors_raw, list) else str(cand_authors_raw))
+        # Previously cached provider rows can include a missing display_name.
+        author_text = (" ".join(name for name in cand_authors_raw if isinstance(name, str))
+                       if isinstance(cand_authors_raw, list) else str(cand_authors_raw))
+        cand_authors = self._clean_tokens(author_text)
 
         if not c_authors or not cand_authors:
             return 0.0
@@ -177,15 +181,7 @@ class ReferenceResolver:
 
         return final_score, meta
 
-    @staticmethod
-    def normalize_doi(doi: Optional[str]) -> Optional[str]:
-        """Normalizes raw DOI strings into canonical lowercase format without URL prefixes."""
-        if not doi:
-            return None
-        clean = doi.strip().lower()
-        clean = re.sub(r'^https?://(?:dx\.)?doi\.org/', '', clean)
-        clean = re.sub(r'^doi:\s*', '', clean)
-        return clean if clean.startswith("10.") else None
+    normalize_doi = staticmethod(normalize_doi)  # Retain the resolver's public helper.
 
     @classmethod
     def deduplicate_candidates(cls, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

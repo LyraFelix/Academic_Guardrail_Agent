@@ -1,6 +1,5 @@
 """Rule findings retain source coordinates and identical meaning at every output."""
 
-import pytest
 
 from academic_guardrail.core.models import (
     Citation, ContextClaim, DocumentAuditReport, EvidencePassage, RetractionStatus,

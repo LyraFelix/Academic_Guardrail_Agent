@@ -8,9 +8,10 @@ from urllib.parse import urlparse
 from academic_guardrail.core.author_year import BodyMarker, author_year_markers, publication_year
 from academic_guardrail.core.bibliography import group_end, literal_text, parse_bibtex
 from academic_guardrail.core.exceptions import ParserError
-from academic_guardrail.core.identifiers import DOI_REGEX, clean_doi, extract_doi
+from academic_guardrail.core.identifiers import DOI_REGEX, clean_doi, extract_doi, normalize_doi
 from academic_guardrail.core.ieee import pdf_heading_ends, quoted_article
 from academic_guardrail.core.models import Citation, CitationConfirmation, ContextClaim, ParsedDocument, ParseDiagnostic
+from academic_guardrail.core.pdf_citation_layout import SINGLE_NUMBER
 from academic_guardrail.core.text_extraction import ExtractedText, read_document
 
 REFERENCE_HEADING = re.compile(r"(?im)^\s*#{0,6}\s*(?:references|bibliography|参考文献)\s*[:：]?\s*$")
@@ -31,8 +32,15 @@ AUTHOR_DATE = re.compile(r"\((?:19|20)\d{2}[a-z]?\)\.\s+")
 INVERTED_AUTHOR_SEPARATOR = re.compile(
     r"[;；]|[,，]\s*(?:and|&)\s+|\s+(?:and|&)\s+|[,，](?!\s*(?:[A-Z]\.[ -]*)+(?:[,，;；&]|$))")
 ACADEMIC_ABBREVIATION = re.compile(
-    r"\b(?:(?P<authors>et[ \t]+al)|e\.g|i\.e|figs?|eqs?|refs?|secs?|pp?|nos?(?=\.\s*\d)|"
+    r"\b(?:(?P<authors>et(?:[ \t]+|[ \t]*\n[ \t]*)al)|e\.g|i\.e|figs?|eqs?|refs?|secs?|pp?|nos?(?=\.\s*\d)|"
     r"dr|mr|mrs|ms|prof|vs|cf)\.", re.I)
+MATH_ELLIPSIS = re.compile(r"(?<=[,{])[ \t]*\.(?:[ \t]*\.){2}(?=[ \t]*[,)}])")
+DISPLAY_INTRO = re.compile(r"(?m)\(\d+[a-z]?\):[ \t]*\n(?=[^\n=]{1,32}=)")
+INDEX_RECEIVER = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)(?:\[\d+\])*\Z")
+INDEX_OPERATION = re.compile(r"(?:\[\d+\])*(?:\.[a-z_]|[ \t]*=(?!=))")
+INDEX_CONTEXT = re.compile(r"(?:=[ \t]*|\b(?:read(?:s|ing)?|writ(?:e|es|ing)|access(?:es|ed|ing)?|"
+                           r"index(?:es|ed|ing)?(?: into)?|return|yield|(?:copy|element|entry)\s+of|"
+                           r"array|buffer|list|tensor)\s+)\Z", re.I)
 MARKDOWN_HEADING = re.compile(r"(?m)^ {0,3}#{1,6}[ \t]+[^\n]*(?:\n|$)")
 SENTENCE_END = re.compile(r"(?<=[。！？])|(?<=[.!?])(?=\s|$)")
 NONSPACE = re.compile(r"\S")
@@ -45,9 +53,9 @@ def _mask(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
-def _claim_boundaries(document: ExtractedText, body: str, marker_spans):
+def _claim_boundaries(document: ExtractedText, body: str, marker_spans, extra_breaks=()):
     """Index sentence and paragraph boundaries once, in the original coordinate system."""
-    paragraph_breaks = {0, len(body), *document.paragraph_starts}
+    paragraph_breaks = {0, len(body), *document.paragraph_starts, *extra_breaks}
     paragraph_breaks.update(match.end() for match in re.finditer(r"\n[ \t]*\n", body))
     suffix = Path(document.file_path).suffix.lower()
     if suffix == ".md":
@@ -55,6 +63,7 @@ def _claim_boundaries(document: ExtractedText, body: str, marker_spans):
             paragraph_breaks.update(heading.span())
     elif suffix == ".pdf":
         paragraph_breaks.update(pdf_heading_ends(body))
+        paragraph_breaks.update(m.end() for m in DISPLAY_INTRO.finditer(body))
     paragraphs = sorted(paragraph_breaks)
     # A period inside a marker (et al., p. 2, etc.) cannot terminate the claim.
     spans = sorted(set(marker_spans))
@@ -66,6 +75,7 @@ def _claim_boundaries(document: ExtractedText, body: str, marker_spans):
         pieces.extend([body[cursor:start], _mask(body[start:end])])
         cursor = end
     prose = "".join([*pieces, body[cursor:]])
+    prose = MATH_ELLIPSIS.sub(lambda m: _mask(m[0]), prose)
     abbreviations = set()
     for match in ACADEMIC_ABBREVIATION.finditer(prose):
         # 'et al.' can also finish a complete sentence before a new capitalized one.
@@ -118,6 +128,43 @@ def _marker_keys(match: re.Match) -> list[str]:
     return _number_keys(group if group is not None else f"{first}-{last}")
 
 
+def _is_array_index(body, match, layout=None):
+    """A tight bracket is ambiguous. Only discard it with independent code evidence."""
+    if not SINGLE_NUMBER.fullmatch(match[0]):
+        return False
+    start, end = match.span()
+    if layout:
+        if start in layout.linked:
+            return False
+        if start in layout.code_indices:
+            return True
+    receiver = INDEX_RECEIVER.search(body, max(0, start - 128), start)
+    if not receiver:
+        return False
+    # Attribute access or assignment after the complete expression is evidence.
+    # Adjacent brackets alone are also a legitimate sequence of citations.
+    if INDEX_OPERATION.match(body, end, end + 128):
+        return True
+    return (receiver[1][0].islower() and
+            INDEX_CONTEXT.search(body, max(0, receiver.start() - 48), receiver.start()) is not None)
+
+
+def _outside_figures(text, start, end, figures, *, masked=False):
+    """Keep the source offsets while finding boundaries, then join the original visible prose."""
+    parts = []
+    cursor = start
+    for left, right in figures:
+        if start <= left < right <= end:
+            parts.append(text[cursor:left])
+            if masked:
+                parts.append(" " * (right - left))
+            cursor = right
+    parts.append(text[cursor:end])
+    if masked:
+        return "".join(parts)
+    return "\n".join(part.strip() for part in parts if part.strip())
+
+
 def _reference_fields(head: str) -> tuple[list[str], str]:
     """Recognize explicit author/date and initial-first forms before the numbered style."""
     date = AUTHOR_DATE.search(head)
@@ -153,8 +200,14 @@ def _reference(key: str, raw: str, content: str, document: ExtractedText, start:
         doi = extract_doi(content)
     year = publication_year(content, title)
     location = document.location(start, end)
+    title = title.strip().rstrip(".")
+    title_doi = normalize_doi(title)
+    if title_doi:
+        if not article:
+            doi = title_doi
+        title = None
     return Citation(id=f"cit_{key}", raw_text=raw, doi=doi,
-                    title=title.strip().rstrip(".") if title and not DOI_REGEX.fullmatch(title.rstrip(".")) else None,
+                    title=title or None,
                     authors=[a.strip() for a in authors if a.strip()], year=int(year[:4]) if year else None,
                     location=location, location_info=f"{document.file_path} Line {location.line}")
 
@@ -173,8 +226,8 @@ class DocumentParser:
     def parse(self, file_path: str, *, source_bytes: bytes | None = None) -> ParsedDocument:
         if file_path.startswith(("http://", "https://")) or re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", file_path):
             return self._arxiv(file_path)
-        document = read_document(file_path, source_bytes=source_bytes)
         suffix = Path(file_path).suffix.lower()
+        document = read_document(file_path, source_bytes=source_bytes, with_pdf_citations=suffix == ".pdf")
         parsed = ParsedDocument(diagnostics=list(document.diagnostics))
         body = self._strip_math_and_code(document.text)
         if suffix in {".tex", ".bib"}:
@@ -192,12 +245,19 @@ class DocumentParser:
                 body = self._numbered_references(document, body, parsed)
                 markers = list(author_year_markers(body, parsed.citations)) if suffix in {".md", ".docx", ".txt", ".pdf"} else []
                 for match in NUMBER_MARKER.finditer(body):
+                    if _is_array_index(body, match, document.pdf_citations):
+                        continue
                     try:
                         markers.extend(BodyMarker(*match.span(), f"cit_{key}", match.span())
                                        for key in _marker_keys(match))
                     except ValueError as exc:
                         parsed.diagnostics.append(ParseDiagnostic(code="INVALID_CITATION_RANGE", message=str(exc), location=document.location(*match.span())))
-            bounds = _claim_boundaries(document, body, (item.group_span for item in markers))
+            spans = [item.group_span for item in markers]
+            figures = document.pdf_citations.figures if document.pdf_citations else []
+            prose = _outside_figures(body, 0, len(body), figures, masked=True) if figures else body
+            outer = _claim_boundaries(document, prose, spans)
+            inner = _claim_boundaries(document, body, spans, (edge for span in figures for edge in span)) if figures else outer
+            bounds = outer, inner
             for item in sorted(markers, key=lambda item: item.start):
                 self._add_occurrence(parsed, document, body, item, bounds)
             self._inline_dois(document, body, parsed, bounds)
@@ -231,6 +291,8 @@ class DocumentParser:
     @staticmethod
     def _line_contains_citation(line: str, cite_num: str) -> bool:
         for match in NUMBER_MARKER.finditer(line):
+            if _is_array_index(line, match):
+                continue
             try:
                 if cite_num in _marker_keys(match):
                     return True
@@ -309,6 +371,18 @@ class DocumentParser:
         return body
 
     def _latex_references(self, document, body, parsed):
+        definitions = r"\\(?:(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\s*(?:\{\\\w+\}|\\\w+)\s*(?:\[[^\]]*\]\s*){0,2}|def\s*\\\w+[^{}]*)\{"
+        if re.search(r"\\(?:input|include|newcommand|renewcommand|providecommand|DeclareRobustCommand|def)\b", body):
+            parsed.diagnostics.append(ParseDiagnostic(code="UNEXPANDED_LATEX", message="检测到 TeX 子文件或宏定义，未执行展开；可能有未提取内容。"))
+        # Definitions are inert until expanded. Mask them before inspecting any
+        # bibliography commands as well as before counting body occurrences.
+        end = 0
+        for match in re.finditer(definitions, body):
+            if match.start() < end:
+                continue
+            end = group_end(body, match.end() - 1)
+            end = len(body) if end < 0 else end
+            body = body[:match.start()] + _mask(body[match.start():end]) + body[end:]
         items = list(BIBITEM.finditer(body))
         for index, match in enumerate(items):
             end = items[index + 1].start() if index + 1 < len(items) else len(body)
@@ -337,13 +411,6 @@ class DocumentParser:
                     parsed.diagnostics.extend(diagnostics)
                 except (FileNotFoundError, ParserError) as exc:
                     parsed.diagnostics.append(ParseDiagnostic(code="BIB_FILE_UNREADABLE", message=str(exc), location=document.location(*match.span())))
-        if re.search(r"\\(?:input|include|newcommand|def)\b", body):
-            parsed.diagnostics.append(ParseDiagnostic(code="UNEXPANDED_LATEX", message="检测到 TeX 子文件或宏定义，未执行展开；可能有未提取内容。"))
-        definitions = r"\\(?:(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\s*(?:\{\\\w+\}|\\\w+)\s*(?:\[[^\]]*\]\s*){0,2}|def\s*\\\w+[^{}]*)\{"
-        for match in re.finditer(definitions, body):
-            end = group_end(body, match.end() - 1)
-            end = len(body) if end < 0 else end
-            body = body[:match.start()] + _mask(body[match.start():end]) + body[end:]
         return body
 
     @staticmethod
@@ -365,8 +432,10 @@ class DocumentParser:
         if confirmation is None and citation.parse_status != "PARSED":
             confirmation = (CitationConfirmation(reason="AMBIGUOUS", candidate_citation_ids=[citation.id])
                             if citation.parse_status == "AMBIGUOUS" else CitationConfirmation(reason="NO_MATCH"))
-        boundaries, attached = bounds
         start, end = item.group_span
+        figures = document.pdf_citations.figures if document.pdf_citations else []
+        inside_figure = any(a <= start < b for a, b in figures)
+        boundaries, attached = bounds[1 if inside_figure else 0]
         if start in attached:
             left = boundaries[bisect_left(boundaries, attached[start]) - 1]
             right = end
@@ -376,10 +445,11 @@ class DocumentParser:
         fragment = body[left:right]
         left += len(fragment) - len(fragment.lstrip())
         right -= len(fragment) - len(fragment.rstrip())
-        sentence = document.text[left:right].strip()
+        sentence = (_outside_figures(document.text, left, right, figures) if figures and not inside_figure
+                    else document.text[left:right].strip())
         parsed.occurrences.append(ContextClaim(citation_id=item.citation_id, citation_confirmation=confirmation,
             occurrence_id=f"occ_{len(parsed.occurrences) + 1}", marker=marker,
-            claim_sentence=sentence, surrounding_context=sentence,
+            claim_sentence=sentence, surrounding_context=sentence, sentence_start=left,
             location=location))
 
     def _inline_dois(self, document, body, parsed, bounds):

@@ -6,9 +6,10 @@ import itertools
 import json
 from pathlib import Path
 
-from benchmarks.client_comparison import ARMS, arm_metrics, paired_metrics
+from benchmarks.client_comparison import ARMS, arm_metrics, paired_metrics, raw_prediction
 from benchmarks.datasets import sha256, unique_by_id
 from benchmarks.schema import GoldCase
+from scripts.codex_review_client import check_isolation
 
 
 def score(run, gold_path, destination):
@@ -22,19 +23,41 @@ def score(run, gold_path, destination):
     plan = json.loads((run / "plan.json").read_bytes())
     if sha256(run / "plan.json") != manifest["plan_sha256"]:
         raise ValueError("Run plan checksum mismatch")
+    rows = json.loads((run / "rows.json").read_bytes())
+    schedule = plan["schedule"]
+    case_ids = {item["id"] for item in schedule}
+    required = {(identifier, arm) for identifier in case_ids for arm in ARMS}
+    if (not required or {(item["id"], item["arm"]) for item in schedule} != required
+            or len(required) != len(schedule) or len(rows) != len(schedule)
+            or manifest["attempted"] != len(rows) or manifest["planned_decisions"] != len(rows)):
+        raise ValueError("Rows do not cover the full frozen schedule")
+    receipts = []
+    for index, (item, row) in enumerate(zip(schedule, rows)):
+        attempt = f"attempt_{index:03d}"
+        if (row["id"], row["arm"], row["attempt"]) != (item["id"], item["arm"], attempt):
+            raise ValueError("Paired result differs from the scheduled case, arm or attempt")
+        name = f"{attempt}/receipt.json"
+        if name not in manifest["files"]:
+            raise ValueError("Paired result has no pinned model receipt")
+        receipt = json.loads((run / name).read_bytes())
+        if (receipt.get("requested_model") != plan["model"] or receipt.get("reasoning") != plan["reasoning"]
+                or raw_prediction(receipt) != row["prediction"]):
+            raise ValueError("Paired result differs from its model receipt or configuration")
+        receipts.append(receipt)
+    seen_threads = set()
+    try:
+        for start in range(0, len(receipts), len(ARMS)):
+            check_isolation(receipts[start:start + len(ARMS)], seen_threads)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
     raw_gold = gold_path.read_bytes()
     if hashlib.sha256(raw_gold).hexdigest() != plan["expected_gold_sha256"]:
         raise ValueError("Gold differs from snapshot frozen before judging")
     gold = {key: item.label for key, item in unique_by_id([
         GoldCase.model_validate_json(line) for line in raw_gold.decode("utf-8").splitlines() if line.strip()]).items()}
-    rows = json.loads((run / "rows.json").read_bytes())
-    expected = {(item["id"], item["arm"]) for item in plan["schedule"]}
-    if len(rows) != len(expected) or {(row["id"], row["arm"]) for row in rows} != expected:
-        raise ValueError("Rows do not cover the full frozen schedule")
+    if set(gold) != case_ids or any(label is None for label in gold.values()):
+        raise ValueError("Gold must provide a fact label for every frozen case")
     grouped = {arm: [row for row in rows if row["arm"] == arm] for arm in ARMS}
-    for group in grouped.values():
-        if {row["id"] for row in group} != set(gold):
-            raise ValueError("Gold and every arm must cover identical cases")
     result = {"protocol": plan["protocol"], "requested_model": manifest["model"],
               "reasoning": manifest["reasoning"], "cli_version": manifest["cli_version"],
               "run_manifest_sha256": sha256(run / "manifest.json"),

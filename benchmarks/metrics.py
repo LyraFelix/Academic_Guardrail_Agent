@@ -1,8 +1,8 @@
 """Native-state diagnostics, with explicit denominators and no invented labels."""
 
 from benchmarks.datasets import unique_by_id
-from benchmarks.schema import LABELS, STATES
 from benchmarks.predictors import sentence_ids_for_excerpt
+from benchmarks.schema import LABELS, STATES
 
 
 def rate(numerator, denominator):
@@ -31,7 +31,10 @@ def score_predictions(protocol, inputs, gold, predictions):
     if protocol == "semantic_regression_v1":
         if any(g.expected_state is None or g.label is not None for _, g, _ in rows):
             raise ValueError("Regression labels require expected_state only")
-        passed = lambda g, p: p.state == g.expected_state and set(g.required_codes) <= {f.get("code") for f in p.findings}
+        def passed(label, prediction):
+            codes = {finding.get("code") for finding in prediction.findings}
+            return prediction.state == label.expected_state and set(label.required_codes) <= codes
+
         by_category = {}
         for item, label, prediction in rows:
             category = item.category or "unspecified"

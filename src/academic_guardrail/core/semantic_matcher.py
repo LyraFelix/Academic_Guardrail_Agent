@@ -1,15 +1,14 @@
 """Semantic Matcher supporting lightweight CPU sentence-transformers embedding & fallback cross-lingual alignment."""
 
-import re
 import difflib
 import logging
+import re
+from importlib.util import find_spec
 from typing import Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 # Detect availability without importing a model runtime at module import time.
-from importlib.util import find_spec
-
 _HAS_ST = find_spec("sentence_transformers") is not None
 
 

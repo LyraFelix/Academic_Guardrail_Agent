@@ -5,12 +5,13 @@ never resolves a new paper: it only reopens the absolute path in its snapshot.
 """
 
 import hashlib
-import re
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
-from academic_guardrail.core.followup_models import LocalSearchResult, LocalSource
+from academic_guardrail.core.followup_models import LOCAL_SEARCH_SCOPE, LocalSearchResult, LocalSource
 from academic_guardrail.core.models import EvidencePassage, PaperRecord
 from academic_guardrail.core.passage_ranking import rank_passages
 from academic_guardrail.core.ref_store import LocalRefStore
@@ -29,6 +30,23 @@ class PassageSelection:
     hit_indices: tuple[int, ...]
     context_indices: tuple[int, ...]
     character_count: int
+
+
+@dataclass
+class _PassagePool:
+    passages: list[EvidencePassage]
+    selections: OrderedDict = field(default_factory=OrderedDict)
+
+
+# Private in-process storage only. Large papers can still be searched in full.
+_MAX_PAPERS = 32
+_MAX_POOL_CHARS = 250_000
+_MAX_POOL_PASSAGES = 1_024
+_MAX_QUERIES_PER_PAPER = 16
+_pools = OrderedDict()
+_pools_lock = Lock()
+# Serialize concurrent lookups for the same binding without a process-wide PDF parse lock.
+_source_locks = tuple(Lock() for _ in range(16))
 
 
 def _text_sha256(text: str) -> str:
@@ -95,17 +113,12 @@ def snapshot_for_record(record: PaperRecord, refs_root: str) -> LocalSource:
     return source
 
 
-def _query_patterns(search_terms: list[str]) -> tuple[list[str], list[re.Pattern]]:
-    """Match Han substrings and whole other tokens, without segmenting words.
-
-    A Han character at either query edge needs no boundary. Beside another edge,
-    Han characters delimit Latin/numeric tokens (for example, 中文IL6 or 降低25%).
-    Other Unicode word characters still prevent partial-word matches. Punctuation
-    is literal, and numeric fragments of decimals/thousands remain excluded.
-    """
+def _validated_terms(search_terms: list[str], max_hits: int) -> list[str]:
+    if type(max_hits) is not int or not 1 <= max_hits <= 3:
+        raise ValueError("max_hits must be an integer between one and three.")
     if not isinstance(search_terms, list) or not 1 <= len(search_terms) <= 6:
         raise ValueError("Provide between one and six literal search terms.")
-    terms, patterns, seen = [], [], set()
+    terms, seen = [], set()
     for value in search_terms:
         if not isinstance(value, str):
             raise ValueError("Each search term must be text.")
@@ -117,8 +130,7 @@ def _query_patterns(search_terms: list[str]) -> tuple[list[str], list[re.Pattern
             raise ValueError("Search terms must be distinct after trimming and ignoring case.")
         seen.add(normalized)
         terms.append(term)
-        patterns.append(whole_term_pattern(term))
-    return terms, patterns
+    return terms
 
 
 def select_local_passages(passages: list[EvidencePassage], search_terms: list[str], *,
@@ -127,14 +139,17 @@ def select_local_passages(passages: list[EvidencePassage], search_terms: list[st
 
     Original reproduces the literal ranking. Normalized changes spelling only.
     Ranked adds inverse passage frequency, bounded proximity and deduplication.
+    When no normalized phrase matches, ranked modes can use nearby word forms.
     Structural also links a matching heading/caption with scoped body/table text.
     All modes reserve whole hits and their immediate neighbors first. Structural
     then fits complete linked groups, highest-ranked hit first. Characters count
     unique raw passages in this lookup, before parent-packet evidence deduplication.
     """
-    terms, patterns = _query_patterns(search_terms)
-    if type(max_hits) is not int or not 1 <= max_hits <= 3:
-        raise ValueError("max_hits must be an integer between one and three.")
+    terms = _validated_terms(search_terms, max_hits)
+    return _select_passages(passages, terms, mode, max_hits)
+
+
+def _select_passages(passages, terms, mode, max_hits):
     if mode not in {"original", "normalized", "ranked", "structural"}:
         raise ValueError(f"Unknown local retrieval mode: {mode}")
     if len({p.location.file_path for p in passages if p.location}) > 1:
@@ -142,6 +157,7 @@ def select_local_passages(passages: list[EvidencePassage], search_terms: list[st
 
     links = {}
     if mode == "original":
+        patterns = [whole_term_pattern(term) for term in terms]
         ranked = []
         for index, passage in enumerate(passages):
             counts = [len(pattern.findall(passage.text)) for pattern in patterns]
@@ -167,20 +183,48 @@ def select_local_passages(passages: list[EvidencePassage], search_terms: list[st
     return PassageSelection(tuple(order), tuple(hits), tuple(sorted(context)), characters)
 
 
-def search_local_evidence(source: LocalSource, search_terms: list[str],
-                          *, max_hits: int = 3) -> LocalSearchResult:
-    """Search the pinned article and return original passages in document order."""
-    raw_bytes = _current_source_bytes(source)
+def _get_passage_pool(key, source: LocalSource, raw_bytes: bytes) -> _PassagePool:
+    with _pools_lock:
+        if key in _pools:
+            _pools.move_to_end(key)
+            return _pools[key]
     record = LocalRefStore().extract_paper_record(source.path, source_bytes=raw_bytes)
     if record is None:
         raise ValueError("The pinned local source no longer has readable article text.")
+    if Path(record.filepath) != Path(source.path) or record.source_sha256 != source.sha256:
+        raise ValueError("The parsed file differs from the pinned local source binding.")
     if _text_sha256(record.fulltext) != source.text_sha256:
         raise ValueError("Extracted text differs from the pinned text snapshot.")
     if (record.title, record.doi) != (source.title, source.doi):
         raise ValueError("Extracted paper identity differs from the pinned source.")
+    pool = _PassagePool(record.passages)
+    if (len(pool.passages) <= _MAX_POOL_PASSAGES
+            and sum(len(p.text) for p in pool.passages) <= _MAX_POOL_CHARS):
+        with _pools_lock:
+            _pools[key] = pool
+            if len(_pools) > _MAX_PAPERS:
+                _pools.popitem(last=False)
+    return pool
 
-    selection = select_local_passages(record.passages, search_terms, max_hits=max_hits)
-    return LocalSearchResult(query_terms=[term.strip() for term in search_terms],
-                             passages=[record.passages[i] for i in selection.context_indices],
+
+def search_local_evidence(source: LocalSource, search_terms: list[str],
+                          *, max_hits: int = 3) -> LocalSearchResult:
+    """Share verified source spans; each caller receives fresh passages for its own review."""
+    terms = _validated_terms(search_terms, max_hits)
+    # Keep one binding throughout the lookup even if a caller changes its mutable model.
+    source = source.model_copy()
+    key = (source.path, source.sha256, source.text_sha256, source.title, source.doi, LOCAL_SEARCH_SCOPE)
+    with _source_locks[hash(key) % len(_source_locks)]:
+        # Every lookup reopens the pinned path and verifies its raw bytes, including cache hits.
+        pool = _get_passage_pool(key, source, _current_source_bytes(source))
+        query = (tuple(terms), max_hits, MAX_NEW_CHARACTERS)
+        if query not in pool.selections:
+            pool.selections[query] = _select_passages(pool.passages, terms, "structural", max_hits)
+            if len(pool.selections) > _MAX_QUERIES_PER_PAPER:
+                pool.selections.popitem(last=False)
+        pool.selections.move_to_end(query)
+        selection = pool.selections[query]
+    return LocalSearchResult(query_terms=terms,
+                             passages=[pool.passages[i].model_copy(deep=True) for i in selection.context_indices],
                              matched_passages=len(selection.hit_indices),
-                             total_passages=len(record.passages))
+                             total_passages=len(pool.passages))

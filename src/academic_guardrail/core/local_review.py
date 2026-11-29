@@ -10,8 +10,9 @@ from academic_guardrail.core.local_evidence import (
 from academic_guardrail.core.models import EvidencePassage, PaperRecord, VerificationResult, VerificationStatus
 from academic_guardrail.core.ref_store import LocalRefStore
 from academic_guardrail.core.result_formatter import citation_from_text
+from academic_guardrail.core.review_instructions import MANUSCRIPT_CLAUSE_INSTRUCTIONS
 from academic_guardrail.core.review_models import ReviewPacket
-from academic_guardrail.core.review_store import ReviewStore, content_digest
+from academic_guardrail.core.review_store import ReviewStore, content_digest as content_digest
 from academic_guardrail.core.service import AuditService
 
 
@@ -70,6 +71,8 @@ def save_initial_packet(storage: ReviewStore, claim: str, reference: Verificatio
     packet.reference["local_source_binding"] = source.model_dump(mode="json")
     if manuscript_binding is not None:
         packet.reference["manuscript_occurrence"] = {**manuscript_binding, "root_packet_id": packet.packet_id}
+        if manuscript_binding.get("clause_review_version") == 1:
+            packet.instructions += "\n" + MANUSCRIPT_CLAUSE_INSTRUCTIONS
     packet.instructions = (packet.instructions + LOCAL_INSTRUCTIONS).strip()
     # Manuscript preparation pins each indexed paper once, then checks again on recording/export.
     if manuscript_binding is None:
@@ -145,6 +148,8 @@ def follow_up_review(review_id: str, expected_review_sha256: str, gap_index: int
         child.reference["local_source_binding"] = context.source.model_dump(mode="json")
         if manuscript_binding:
             child.reference["manuscript_occurrence"] = manuscript_binding
+            if manuscript_binding.get("clause_review_version") == 1:
+                child.instructions += "\n" + MANUSCRIPT_CLAUSE_INSTRUCTIONS
         child.instructions = (child.instructions + LOCAL_INSTRUCTIONS +
                               "\nThis is the final lookup round; report any remaining gaps.").strip()
         # Recomputed hints refer to the same ordered evidence, never a new semantic answer.

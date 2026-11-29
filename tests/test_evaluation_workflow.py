@@ -1,7 +1,6 @@
 """Replay, failures, input visibility and offline execution are observable contracts."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 

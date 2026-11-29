@@ -101,6 +101,41 @@ def test_original_replays_occurrence_tie_document_order_and_neighbors():
     assert result.character_count == sum(len(passages[i].text) for i in result.context_indices)
 
 
+def test_empty_phrase_search_recovers_word_forms_and_nearby_terms():
+    _, passages = paper(["One uncalibrated sensor failed.", "No signals.", "Test equipment.",
+                         "The calibrated sensor was active.", "Readout.", "Control.",
+                         "We rechecked the sensor after it was calibrated."])
+    terms = ["calibrated sensors"]
+    for exact in ("original", "normalized"):
+        assert not select_local_passages(passages, terms, mode=exact).ranked_indices
+    for ranked in ("ranked", "structural"):
+        selection = select_local_passages(passages, terms, mode=ranked)
+        assert set(selection.hit_indices) == {3, 6}
+        assert selection.character_count <= 18000
+
+
+def test_existing_phrase_candidates_keep_their_order_and_hit_slots():
+    _, passages = paper(["A calibrated sensor was installed.", "Some notes.",
+                         "Several calibrated sensors were replaced.", "Other notes.",
+                         "Calibrated sensors agreed with calibrated sensors."])
+    with_forms = select_local_passages(passages, ["calibrated sensors"])
+    assert with_forms.ranked_indices == (4, 2)
+
+
+@pytest.mark.parametrize(("query", "raw"), [
+    ("correct answers", "An incorrect answer triggered the test."),
+    ("correct answers", "The correct label is marked. No answerable questions remain."),
+    ("calibrated sensors", "Calibrated " + "unrelated words " * 12 + "sensor."),
+    ("calibrated sensors", "Sensors were observed. No calibrations occurred."),
+    ("sensor 25 volts", "A sensor operates at 125 volts."),
+    ("sensors of the", "A different sensor is available."),
+    ("sensor+readings", "The sensor has a reading."),
+])
+def test_fallback_requires_nearby_distinct_whole_content_words(query, raw):
+    _, passages = paper([raw])
+    assert not select_local_passages(passages, [query]).hit_indices
+
+
 def test_heading_supplies_scope_to_later_body_before_the_next_heading():
     _, passages = paper(["Calibration protocol", "Participants completed intake.",
                          "All samples were equilibrated.", "Velocity reached 18 units.",

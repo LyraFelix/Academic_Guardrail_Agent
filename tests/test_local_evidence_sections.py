@@ -38,6 +38,24 @@ def test_lettered_appendix_after_bibliography_requires_section_evidence(tmp_path
     assert all(paper.fulltext[p.location.char_start:p.location.char_end] == p.text for p in chunks)
 
 
+def test_letter_first_named_appendix_below_running_header(tmp_path, make_text_pdf):
+    header = "Measurements of Sample Stability"
+    make_text_pdf(tmp_path / "sample.pdf", [
+        f"{header}\nMaria Ward\nAbstract\nObserved voltage was stable.\nReferences\n"
+        "[1] Hart. Further measurements. 2010. See\nA. Appendix\nfor the original data.",
+        f"{header}\n[2] Wu. Additional bibliography-only entry. 2020.",
+        f"{header}\nA. Appendix\nA.1. Experimental Settings\n"
+        "The voltage was capped at 12 volts.\nSupplementary References\n"
+        "[1] Doe. Secondary bibliography-only entry. 2021.",
+    ])
+    paper, = LocalRefStore(str(tmp_path)).records
+    text = "\n".join(p.text for p in paper.passages)
+    assert "A.1. Experimental Settings" in text
+    assert any("capped at 12 volts" in p.text and p.location.page == 3 for p in paper.passages)
+    assert all(term not in text for term in ("Hart.", "original data", "bibliography-only"))
+    assert all(paper.fulltext[p.location.char_start:p.location.char_end] == p.text for p in paper.passages)
+
+
 def test_a_reference_to_an_appendix_cannot_start_an_appendix(tmp_path, make_text_pdf):
     make_text_pdf(tmp_path / "study.pdf", ["Study Text\nA. Ward\nAbstract\nResults.\nReferences\n"
                                          "Appendix A describes a catalog of other works.\n"

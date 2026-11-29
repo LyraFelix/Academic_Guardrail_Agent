@@ -1,6 +1,6 @@
 """Join saved client judgments to their original manuscript occurrences and render one HTML."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 from academic_guardrail.core.followup_models import LocalSource
 from academic_guardrail.core.followup_report import (
     BOUNDARY, CONCLUSION_LABELS, CONCLUSION_TONES, SOURCE_LABELS, conclusion_tag, load_review_chains, new_html_path,
-    render_review_stage, review_quotes_html, write_new_html,
+    quote_source_link, render_review_stage, review_quotes_html, write_new_html,
 )
 from academic_guardrail.core.local_evidence import snapshot_bytes, source_status
 from academic_guardrail.core.models import Citation, CitationConfirmation, DocumentAuditReport
@@ -22,6 +22,66 @@ STATE_LABELS = {"PENDING": "等待客户端判断", "NEEDS_CONFIRMATION": "待�
 FOLLOWUP_LABELS = {"NO_SAVED_RESULT": "已保存补查请求，尚无检索结果", "FAILED": "补查执行失败",
                    "PENDING_REVIEW": "补查证据包已准备，等待客户端判断", "REVIEWED": "已保存补查后的判断",
                    "HISTORICAL": "该补查属于历史快照"}
+FINDING_LABELS = {"SUPPORTS": ("支持", "pass"), "CONTRADICTS": ("矛盾", "danger"),
+                  "NOT_ADDRESSED": ("证据不足", "warning"), "UNCLEAR": ("不确定", "notice")}
+
+
+def _citation_label(citation_id: str, marker: str | None) -> str:
+    key = citation_id.removeprefix("cit_")
+    return f"[{key}]" if key.isascii() and key.isdecimal() else marker or citation_id
+
+
+def _sentence_links(report: DocumentAuditReport) -> dict[str, str]:
+    """Group distinct physical sentences even when a draft repeats their text verbatim."""
+    groups = defaultdict(list)
+    for index, result in enumerate(report.results, 1):
+        claim = result.claim
+        if claim is None or claim.location is None or not claim.marker:
+            continue
+        start = claim.sentence_start
+        if start is None and claim.claim_sentence.count(claim.marker) == 1:
+            # Older packets recorded only the marker's manuscript coordinates.
+            start = claim.location.char_start - claim.claim_sentence.index(claim.marker)
+        position = ("sentence", start) if start is not None else ("marker", claim.location.char_start, claim.location.char_end)
+        key = (claim.location.file_path, claim.claim_sentence, position)
+        label = _citation_label(claim.citation_id, claim.marker)
+        groups[key].append((claim.occurrence_id, index, label))
+    navigation = {}
+    for peers in groups.values():
+        if len(peers) < 2:
+            continue
+        for occurrence_id, _, _ in peers:
+            links = "".join(f"<a href='#record-{index}' data-record-link=''>文献 {escape(label)} · 记录 {index:02d}</a>"
+                            for other_id, index, label in peers if other_id != occurrence_id)
+            navigation[occurrence_id] = f"<nav class='sentence-links' aria-label='同句其他引用'><span>同句其他引用</span>{links}</nav>"
+    return navigation
+
+
+def _clause_findings_html(record: dict, source_path: str | None, *, show_tones: bool) -> str:
+    judgment = record["judgment"]
+    quotes_by_id = {}
+    for quote in record["quotes"]:
+        quotes_by_id.setdefault(quote["evidence_id"], quote)
+    items = ["<ol class='clause-findings'>"]
+    for finding in judgment["findings"]:
+        relation = finding["relation"]
+        label, tone = FINDING_LABELS[relation]
+        badge = f"<span class='tag' data-tone='{tone if show_tones else 'neutral'}'>{label}</span>"
+        items.append(f"<li data-relation='{relation}'>{badge}<blockquote>{escape(finding['claim_part'])}</blockquote>"
+                     f"<p>{escape(finding['reason'])}</p>")
+        if finding["evidence_ids"]:
+            links = []
+            for evidence_id in finding["evidence_ids"]:
+                anchor = f"quote-{record['review_id']}-{evidence_id}"
+                links.append(f"<a class='finding-quote' href='#{escape(anchor)}'>{escape(evidence_id)}</a>")
+                links.append(quote_source_link(source_path, quotes_by_id[evidence_id].get("location")))
+            items.append(f"<div class='finding-links'><span>证据</span>{''.join(links)}</div>")
+        items.append("</li>")
+    items.append("</ol>")
+    if judgment.get("author_parts"):
+        author_items = "".join(f"<li>{escape(part)}</li>" for part in judgment["author_parts"])
+        items.append(f"<div class='author-parts'><h5>稿件作者自述或推论</h5><ul>{author_items}</ul></div>")
+    return "".join(items)
 
 
 def _bind_chains(manuscript: dict, report: DocumentAuditReport, chains: list[dict]) -> dict:
@@ -39,6 +99,8 @@ def _bind_chains(manuscript: dict, report: DocumentAuditReport, chains: list[dic
             raise ValueError("Review is not bound to an occurrence in this manuscript")
         row, result = manuscript["packets"][key], occurrences[key]
         expected = {field: manuscript[field] for field in ("manuscript_id", "document_path", "manuscript_sha256")}
+        if "clause_review_version" in manuscript:
+            expected["clause_review_version"] = manuscript["clause_review_version"]
         expected.update(occurrence_id=key, citation_id=result.citation.id, root_packet_id=row["packet_id"])
         if (binding != expected or packet.packet_id != row["packet_id"] or row["state"] != "PENDING"
                 or before["record"]["packet_sha256"] != row["packet_sha256"]
@@ -84,7 +146,9 @@ def _resolve_row(original: dict, chains: list[dict], selected_id: str | None, pa
         if selected_id:
             row.update(historical_review_id=selected_id, historical_conclusion=records[selected_id]["judgment"]["conclusion"])
     elif selected_id:
-        row.update(state="REVIEWED", reason="", review_id=selected_id, conclusion=records[selected_id]["judgment"]["conclusion"])
+        judgment = records[selected_id]["judgment"]
+        row.update(state="REVIEWED", reason="", review_id=selected_id, conclusion=judgment["conclusion"],
+                   findings=judgment.get("findings", []), author_parts=judgment.get("author_parts", []))
     elif chains:
         row.update(state="MULTIPLE_REVIEWS", reason="Use the optional review_ids map to select a saved judgment.")
     return row
@@ -121,16 +185,19 @@ def _followup_progress(store: ReviewStore, row: dict, chains: list[dict]) -> dic
     return attempt
 
 
-def _occurrence_html(row: dict, chains: list[dict], source: dict) -> str:
+def _occurrence_html(row: dict, chains: list[dict], source: dict, sentence_links: str) -> str:
     state = row["state"]
     outcome = row["conclusion"] or state
     parts = [f"<section class='occurrence-review' data-occurrence-id='{escape(row['occurrence_id'])}' "
              f"data-review-outcome='{escape(outcome)}'>"]
+    citation = "文献 " + escape(_citation_label(row["citation_id"], row["marker"]))
+    if sentence_links:
+        parts.append(sentence_links)
     chosen_id = row["review_id"] or row["historical_review_id"]
     if state == "HISTORICAL":
-        parts.append("<h4>历史判断 · 当前版本待重审</h4>")
+        parts.append(f"<h4>{citation} · 历史判断 · 当前版本待重审</h4>")
     elif chosen_id is None:
-        parts.append(f"<div class='verdict-heading'><h4>{STATE_LABELS[state]}</h4>"
+        parts.append(f"<div class='verdict-heading'><h4>{citation} · {STATE_LABELS[state]}</h4>"
                      f"<code class='review-code'>{escape(state)}</code></div>")
     if row["reason"]:
         reason = ("可通过 review_ids 指定这处引用要采用的判断。" if state == "MULTIPLE_REVIEWS" else row["reason"])
@@ -140,16 +207,28 @@ def _occurrence_html(row: dict, chains: list[dict], source: dict) -> str:
                       if stage and stage["record"]["review_id"] == chosen_id)
         judgment = chosen["judgment"]
         conclusion = judgment["conclusion"]
-        heading = "保存时的判断" if state == "HISTORICAL" else "客户端判断"
+        has_findings = bool(judgment.get("findings"))
+        source_specific = row.get("clause_review_version") == 1 and has_findings
+        heading = "保存时的分句判断" if state == "HISTORICAL" else "引用分句判断"
+        if not has_findings:
+            heading = "保存的判断 · 分句范围未记录"
+        elif not source_specific:
+            heading = "旧记录分句 · 逐篇归属未记录"
         quotes_heading = "历史原文的逐字引文与坐标" if state == "HISTORICAL" else "逐字引文与坐标"
-        verdict = (f"<span class='tag'>{escape(CONCLUSION_LABELS[conclusion])}</span>" if state == "HISTORICAL"
-                   else conclusion_tag(conclusion))
-        parts.extend([f"<div class='verdict-heading'><h4>{heading}</h4>{verdict}"
-                      f"<code class='review-code'>{escape(conclusion)}</code></div>",
-                      f"<p class='review-status'>提交方 · {escape(judgment.get('client_model') or '未注明')}</p>",
-                      f"<p class='review-rationale'>{escape(judgment['rationale'])}</p>",
-                      f"<h5 class='stage-label'>{quotes_heading}</h5>",
-                      review_quotes_html(chosen)])
+        show_tones = state == "REVIEWED" and source_specific
+        verdict = conclusion_tag(conclusion) if show_tones else f"<span class='tag'>{escape(CONCLUSION_LABELS[conclusion])}</span>"
+        parts.append(f"<div class='verdict-heading'><h4>{citation} · {heading}</h4>{verdict}"
+                     f"<code class='review-code'>{escape(conclusion)}</code></div>")
+        current_path = row["source_path"] if row["source_status"] == "CURRENT" else None
+        if has_findings:
+            parts.append(_clause_findings_html(chosen, current_path, show_tones=show_tones))
+        else:
+            parts.append("<p class='review-status'>这条旧记录没有标出该文献对应的稿件分句，原句仅供对照。</p>")
+        parts.append(f"<p class='review-status'>提交方 · {escape(judgment.get('client_model') or '未注明')}</p>")
+        if not show_tones or all(finding["reason"] != judgment["rationale"] for finding in judgment["findings"]):
+            parts.append(f"<p class='review-rationale'>{escape(judgment['rationale'])}</p>")
+        parts.extend([f"<h5 class='stage-label'>{quotes_heading}</h5>",
+                      review_quotes_html(chosen, anchor_evidence=True, source_path=current_path)])
     if row["followup"]:
         progress = row["followup"]
         parts.append(f"<p><strong>本地追补</strong> · {FOLLOWUP_LABELS[progress['status']]} "
@@ -211,9 +290,11 @@ def _review_summary_html(manuscript: dict, manuscript_status: str, counts: Count
                         if progress else "")
     warning = (f"<p class='review-status attention'><strong>稿件版本</strong> · {escape(SOURCE_LABELS[manuscript_status])}</p>"
                if manuscript_status != "CURRENT" else "")
+    scope_note = ("每篇文献的判断对应卡片所列分句。" if manuscript.get("clause_review_version") == 1
+                  else "本稿沿用旧记录的判断计数，逐篇分句归属未记录。")
     return (f"<section class='manuscript-summary' aria-labelledby='current-verdicts'><h2 id='current-verdicts'>"
             f"当前有效判断</h2><dl class='verdict-ledger'>{''.join(verdicts)}</dl>{pending}{followup_summary}{warning}"
-            "<p class='muted'>判断由客户端提交，每处正文引用单独计数。“当前”以导出时核对的稿件和原文为准。</p>"
+            f"<p class='muted'>每处正文引用单独计数。{scope_note}稿件和原文均按导出时的文件核对。</p>"
             f"<details><summary>整稿客户端语义审查范围与稿件快照</summary><p>{BOUNDARY}</p><dl class='review-fields'>"
             f"<dt>稿件状态</dt><dd>{escape(manuscript_status)} · {escape(SOURCE_LABELS[manuscript_status])}</dd>"
             f"<dt>稿件路径</dt><dd><code>{escape(manuscript['document_path'])}</code></dd>"
@@ -241,6 +322,7 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
                                 manuscript_id=manuscript_id, source_states=source_states)
     by_occurrence = _bind_chains(manuscript, report, chains)
     rows, sections = [], {}
+    sentence_links = _sentence_links(report)
     for result in report.results:
         if result.claim is None:
             continue
@@ -249,9 +331,10 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
         source = manuscript["sources"].get(original["source_path"], {})
         paper_status = source_states.get((original["source_path"], source.get("sha256")), "UNKNOWN")
         row = _resolve_row(original, by_occurrence[key], selected.get(key), paper_status, manuscript_status)
+        row["clause_review_version"] = manuscript.get("clause_review_version")
         row["followup"] = _followup_progress(store, row, by_occurrence[key])
         rows.append(row)
-        sections[key] = _occurrence_html(row, by_occurrence[key], source)
+        sections[key] = _occurrence_html(row, by_occurrence[key], source, sentence_links.get(key, ""))
 
     counts = Counter(row["state"] for row in rows)
     current = Counter(row["conclusion"] for row in rows if row["state"] == "REVIEWED")
@@ -262,17 +345,22 @@ def save_manuscript_report(store: ReviewStore, manuscript_id: str, output_path: 
     metrics = (("正文引用", len(rows)), ("当前有效判断", counts["REVIEWED"]), ("待处理位置", len(rows) - counts["REVIEWED"]))
     state_names = {"PENDING": "待判断", "BLOCKED": "来源受阻", "HISTORICAL": "待重审",
                    "NEEDS_CONFIRMATION": "待确认", "MULTIPLE_REVIEWS": "待选择"}
-    statuses = {}
+    statuses, previews = {}, {}
     for row in rows:
         if row["state"] == "REVIEWED":
-            status = CONCLUSION_LABELS[row["conclusion"]], CONCLUSION_TONES[row["conclusion"]]
+            if row["clause_review_version"] == 1 and row["findings"]:
+                status = "分句" + CONCLUSION_LABELS[row["conclusion"]], CONCLUSION_TONES[row["conclusion"]]
+                previews[row["occurrence_id"]] = " / ".join(finding["claim_part"] for finding in row["findings"])
+            else:
+                status = ("逐篇归属未记录" if row["findings"] else "分句范围未记录"), "neutral"
         else:
             status = state_names[row["state"]], "neutral"
         statuses[row["occurrence_id"]] = status
     document = ReportGenerator().generate_html(report, review_summary_html=summary, occurrence_html=sections,
-                                               review_metrics=metrics, review_statuses=statuses)
+                                               review_metrics=metrics, review_statuses=statuses, review_previews=previews)
     write_new_html(destination, document)
     return {"output_path": str(resolved), "manuscript_id": manuscript_id, "manuscript_sha256": manuscript["manuscript_sha256"],
+            "clause_review_version": manuscript.get("clause_review_version"),
             "manuscript_status": manuscript_status, "total_occurrences": len(rows), "reviewed_count": counts["REVIEWED"],
             "historical_count": counts["HISTORICAL"], "needs_confirmation_count": counts["NEEDS_CONFIRMATION"],
             "current_conclusion_counts": conclusion_counts,

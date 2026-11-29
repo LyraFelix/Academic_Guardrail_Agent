@@ -116,7 +116,7 @@ class AuditService:
             return PreparedReference(result, [])
         evidence = await self._collect_evidence(citation)
         preliminary = decide_reference(citation, evidence)
-        if (preliminary.status == VerificationStatus.VALID and citation.doi and preliminary.verified_doi
+        if (citation.doi and preliminary.verified_doi
                 and ReferenceResolver().doi_title_conflict(citation.title, preliminary.verified_title)):
             candidate = {"title": preliminary.verified_title, "doi": preliminary.verified_doi,
                          "source": evidence.get("source", "DOI metadata")}
@@ -263,7 +263,15 @@ class AuditService:
             async with semaphore:
                 return await self._prepare_reference(citation, ref_store)
 
-        prepared = await asyncio.gather(*(bounded_prepare(cit) for cit in parsed.citations))
+        tasks = [asyncio.create_task(bounded_prepare(cit)) for cit in parsed.citations]
+        try:
+            prepared = await asyncio.gather(*tasks)
+        except BaseException:
+            # gather propagates a failed child while its siblings still own the shared provider.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         by_id = {item.result.citation.id: item for item in prepared}
         results = [self._evaluate_occurrence(by_id[claim.citation_id], claim) for claim in parsed.occurrences]
         cited_ids = {claim.citation_id for claim in parsed.occurrences}

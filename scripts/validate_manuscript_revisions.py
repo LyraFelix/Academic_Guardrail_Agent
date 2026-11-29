@@ -81,6 +81,8 @@ async def record_example(session, log, row):
             "rationale": "The sample count matches the protocol.",
             "reviewed_evidence_ids": [item["id"] for item in units],
             "quotes": [{"evidence_id": unit["id"], "quote": PROTOCOL_PHRASE}],
+            "findings": [{"claim_part": "25 samples", "relation": "SUPPORTS", "evidence_ids": [unit["id"]],
+                          "reason": "The protocol reports this sample count."}],
             "checks": {"subject": "Threshold protocol.", "relation": "Sample count.", "numbers": "25.",
                        "scope": "Original PDF.", "counterevidence": "No alternative count in this version."},
         }

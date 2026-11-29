@@ -1,19 +1,24 @@
 """Collect citation candidates and source observations from bounded parallel queries."""
 
+import asyncio
+import logging
 import os
 import re
-import logging
 import urllib.parse
-import asyncio
-from typing import Optional, Dict, Any, List
+from typing import Any, Dict, List, Optional
+
+from academic_guardrail.core.cache import SqliteCache, get_cache
+from academic_guardrail.core.exceptions import ProviderError, RateLimitError
+from academic_guardrail.core.models import Citation
+from academic_guardrail.core.ref_resolver import (
+    ReferenceResolver,
+    add_retraction_evidence,
+    merge_candidate_evidence,
+)
+from academic_guardrail.providers.crossref import CrossrefProvider
 from academic_guardrail.providers.http_client import AcademicHttpClient
 from academic_guardrail.providers.openalex import OpenAlexProvider
-from academic_guardrail.providers.crossref import CrossrefProvider
-from academic_guardrail.core.ref_resolver import (
-    ReferenceResolver, add_retraction_evidence, merge_candidate_evidence,
-)
-from academic_guardrail.core.models import Citation
-from academic_guardrail.core.exceptions import ProviderError, RateLimitError
+from academic_guardrail.providers.retraction_db import OfflineRetractionDB
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +28,6 @@ CHINESE_CORE_JOURNALS = [
     "中国管理科学", "中国人力资源开发", "城市发展研究", "数量经济技术经济研究", "地理学报",
     "经济学(季刊)", "经济学季刊", "经济理论与经济管理", "城市规划", "中国软科学", "学术界", "统计研究", "思想战线"
 ]
-
-
-from academic_guardrail.providers.retraction_db import OfflineRetractionDB
-from academic_guardrail.core.cache import get_cache, SqliteCache
 
 
 class ChineseAcademicProvider:

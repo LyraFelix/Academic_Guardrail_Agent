@@ -1,12 +1,25 @@
 """DOI extraction shared by bibliography and local-paper readers."""
 
 import re
+from urllib.parse import unquote, urlsplit
 
 # Legacy SICI identifiers contain a page and article ID in angle brackets. Keep
 # that field for SICI only so an ordinary DOI still stops before an HTML tag.
 DOI_SUFFIX = r"[-._;()/:A-Za-z0-9]+"
 SICI_SUFFIX = rf"\(SICI\){DOI_SUFFIX}<[A-Za-z0-9.-]+::[A-Za-z0-9.-]+>{DOI_SUFFIX}"
 DOI_REGEX = re.compile(rf"10\.\d{{4,9}}/(?:{SICI_SUFFIX}|{DOI_SUFFIX})", re.ASCII | re.I)
+
+
+def normalize_doi(value: str | None) -> str | None:
+    """Recognize a complete DOI or resolver URL; keep URI escaping out of the identifier."""
+    if not isinstance(value, str):
+        return None
+    candidate = re.sub(r"^doi\s*[:：]\s*", "", value.strip(), flags=re.I)
+    if re.match(r"^https?://(?:dx\.)?doi\.org/", candidate, re.I):
+        candidate = unquote(urlsplit(candidate).path[1:])
+    if re.fullmatch(r"10\.[0-9]{4,9}/\S+", candidate):
+        return candidate.lower()
+    return None
 
 
 def clean_doi(value: str) -> str:

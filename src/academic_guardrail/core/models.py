@@ -101,6 +101,7 @@ class ContextClaim(BaseModel):
     occurrence_id: Optional[str] = None
     marker: Optional[str] = None
     location: Optional[SourceLocation] = None
+    sentence_start: Optional[int] = Field(default=None, ge=0, description="Start of the sentence in the extracted manuscript, before excluding figures")
     citation_confirmation: Optional[CitationConfirmation] = None
 
 

@@ -1,10 +1,10 @@
 """Deterministic preparation; downloading is explicit and checksum-pinned."""
 
 import hashlib
+import io
 import json
 from collections import Counter
 from pathlib import Path
-import shutil
 import tarfile
 import urllib.request
 
@@ -20,11 +20,11 @@ def sha256(path: Path) -> str:
 
 
 def write_json(path: Path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def write_records(path: Path, records):
-    with path.open("w", encoding="utf-8") as handle:
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
         for record in records:
             handle.write(record.model_dump_json() + "\n")
 
@@ -57,6 +57,15 @@ def download_scifact(destination: Path):
         handle.write(content)
 
 
+def read_pinned_archive(path, source):
+    """Use one checked byte snapshot for parsing and preserving the official archive."""
+    with path.open("rb") as handle:
+        content = handle.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES or hashlib.sha256(content).hexdigest() != source["sha256"]:
+        raise ValueError("Archive checksum or size differs from the selected source")
+    return content
+
+
 def _archive_records(archive, member_name):
     member = archive.getmember(member_name)
     if not member.isfile() or member.size > MAX_FILE_BYTES:
@@ -79,7 +88,7 @@ def _raw_index(records, key):
     return indexed
 
 
-def _write_dataset(destination, inputs, gold, protocol, source, *, preparation=None):
+def _write_dataset(destination, inputs, gold, protocol, source, *, preparation=None, archive_bytes=None):
     if not inputs or set(unique_by_id(inputs)) != set(unique_by_id(gold)):
         raise ValueError("Empty dataset or unequal input/gold IDs")
     destination.mkdir(parents=True, exist_ok=False)
@@ -90,14 +99,16 @@ def _write_dataset(destination, inputs, gold, protocol, source, *, preparation=N
                 "files": {name: sha256(destination / name) for name in ("inputs.jsonl", "gold.jsonl")}}
     if preparation is not None:
         manifest["preparation"] = preparation
+    if archive_bytes is not None:
+        (destination / "source.tar.gz").write_bytes(archive_bytes)
+        manifest["files"]["source.tar.gz"] = source["sha256"]
     write_json(destination / "manifest.json", manifest)
 
 
 def prepare_scifact(archive_path: Path, destination: Path, *, source=None):
     source = SCIFACT_SOURCE if source is None else source
-    if sha256(archive_path) != source["sha256"]:
-        raise ValueError("Archive checksum differs from the selected source")
-    with tarfile.open(archive_path, "r:gz") as archive:
+    archive_bytes = read_pinned_archive(archive_path, source)
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
         corpus = _raw_index(_archive_records(archive, "data/corpus.jsonl"), "doc_id")
         claims = _raw_index(_archive_records(archive, "data/claims_dev.jsonl"), "id")
     inputs, gold = [], []
@@ -133,18 +144,21 @@ def prepare_scifact(archive_path: Path, destination: Path, *, source=None):
             inputs.append(InputCase(id=identifier, claim_id=str(claim_id), doc_id=str(doc_id),
                                     claim=claim["claim"], sentences=sentences))
             gold.append(GoldCase(id=identifier, label=next(iter(labels)) if labels else "NEI", rationales=rationales))
-    _write_dataset(destination, inputs, gold, "scifact_cited_abstract_v1", source, preparation=preparation)
-    shutil.copyfile(archive_path, destination / "source.tar.gz")
+    _write_dataset(destination, inputs, gold, "scifact_cited_abstract_v1", source,
+                   preparation=preparation, archive_bytes=archive_bytes)
 
 
 def prepare_regression(destination: Path):
     fixture = ROOT / "tests/fixtures/semantic_cases.json"
-    cases = json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+    # Git checkouts can materialize this UTF-8 text fixture as CRLF or LF.
+    fixture_bytes = fixture.read_bytes().replace(b"\r\n", b"\n")
+    cases = json.loads(fixture_bytes)["cases"]
     inputs = [InputCase(id=c["id"], claim_id=c["id"], doc_id=c["id"], claim=c["claim"],
                         sentences=[c["evidence"]] if c["evidence"] else [], category=c["category"]) for c in cases]
     gold = [GoldCase(id=c["id"], expected_state=c["expected_state"], required_codes=c["required_codes"]) for c in cases]
     _write_dataset(destination, inputs, gold, "semantic_regression_v1",
-                   {"name": "development synthetic regression", "file": str(fixture.relative_to(ROOT)), "sha256": sha256(fixture)})
+                   {"name": "development synthetic regression", "file": fixture.relative_to(ROOT).as_posix(),
+                    "sha256": hashlib.sha256(fixture_bytes).hexdigest(), "sha256_normalization": "CRLF to LF"})
 
 
 def _manifest(destination):
@@ -172,4 +186,7 @@ def load_inputs(destination):
 
 
 def load_gold(destination):
-    return _checked_records(destination, "gold.jsonl", GoldCase, _manifest(destination))
+    manifest = _manifest(destination)
+    if "preparation" in manifest and sha256(destination / "source.tar.gz") != manifest["source"]["sha256"]:
+        raise ValueError("Prepared source archive checksum mismatch")
+    return _checked_records(destination, "gold.jsonl", GoldCase, manifest)

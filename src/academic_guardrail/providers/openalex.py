@@ -80,8 +80,11 @@ class OpenAlexProvider:
         doi = ReferenceResolver.normalize_doi(work.get("doi"))
 
         title = work.get("title") or work.get("display_name") or ""
-        authorships = work.get("authorships", [])
-        authors = [a.get("author", {}).get("display_name") for a in authorships if a.get("author")]
+        authors = []
+        for authorship in work.get("authorships") or []:
+            author = authorship.get("author") or {}
+            if isinstance(name := author.get("display_name"), str) and name.strip():
+                authors.append(name)
 
         return add_retraction_evidence({
             "title": title,

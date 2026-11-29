@@ -58,3 +58,19 @@ considering those units. Use individual evidence IDs for quotes and findings.
 Correct rejected quotes, IDs or inconsistent findings using the evidence, never
 by inventing source text. Only request human input for missing sources or a
 meaning/judgment you cannot resolve."""
+
+
+MANUSCRIPT_CLAUSE_INSTRUCTIONS = """For clause_review_version 1, the full manuscript sentence is context.
+Judge only the assertion(s) attributed to this packet's citation_id. Submit at least one finding
+with claim_part copied verbatim from the sentence, relation, evidence_ids from this paper,
+and a reason. Copy enough surrounding text to identify one location when wording repeats.
+Use separate findings for distinct assertions or separated fragments. When a
+predicate is shared across citations, each paper can address that same substring. If another
+paper's name interrupts the predicate and the current paper's name, quote the relevant
+fragments separately and explain their connection. Include a whole sentence only when this
+paper is cited for all of it. Exclude the other papers' separate assertions from this judgment.
+Put the manuscript authors' own inference, decision or result in author_parts as exact
+substrings. Leave author_parts empty when no such text occurs. A finding and an author part
+must identify separate text. Aggregate the conclusion over this paper's findings only.
+Use NOT_ADDRESSED or UNCLEAR and explain the gap when the cited assertion lacks evidence
+or its attribution is unresolved. Only a reviewed, quoted passage can support or oppose it."""

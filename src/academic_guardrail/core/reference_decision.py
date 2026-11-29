@@ -71,7 +71,7 @@ def decide_reference(citation: Citation, evidence: Dict[str, Any]) -> Verificati
         sources=evidence.get("sources") or [], failure_reason=evidence.get("failure_reason"),
         verified_title=evidence.get("title") if matched else None,
         verified_doi=evidence.get("doi") if matched else None,
-        retraction_info=evidence.get("retraction_info"),
+        retraction_info=evidence.get("retraction_info") if matched else None,
         abstract_tldr=abstract, evidence_text=abstract,
         evidence_granularity="FULL_ABSTRACT" if abstract else None,
         reference_confidence=evidence.get("confidence", 0.0),

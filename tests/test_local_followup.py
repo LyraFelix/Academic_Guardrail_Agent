@@ -1,7 +1,6 @@
 """Exercise the real local lookup chain; model conclusions here are scripted fixtures."""
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -129,6 +128,29 @@ async def test_full_text_packet_records_no_new_evidence(local_setup):
     child = follow_up_review(before["review_id"], before["review_sha256"], store=store)
     assert child.evidence == original.evidence
     assert store.load_context(child.packet_id).retrieval_status == "NO_NEW_EVIDENCE"
+
+
+@pytest.mark.asyncio
+async def test_shared_search_keeps_each_parent_packet_and_its_local_evidence_ids(local_setup):
+    from unittest.mock import patch
+    from academic_guardrail.core import local_evidence
+
+    _, _, store = local_setup
+    abstract, first = await start(local_setup, scope="abstract")
+    full, second = await start(local_setup, scope="full_text")
+    with patch.object(local_evidence, "rank_passages", wraps=local_evidence.rank_passages) as rank:
+        extended = follow_up_review(first["review_id"], first["review_sha256"], store=store)
+        reread = follow_up_review(second["review_id"], second["review_sha256"], store=store)
+        assert rank.call_count == 1
+    first_context, second_context = (store.load_context(p.packet_id) for p in (extended, reread))
+    assert first_context.parent_review_id == first["review_id"]
+    assert second_context.parent_review_id == second["review_id"]
+    assert len({abstract.packet_id, full.packet_id, extended.packet_id, reread.packet_id}) == 4
+    assert extended.evidence[:len(abstract.evidence)] == abstract.evidence
+    assert first_context.retrieval_status == "ADDED"
+    assert first_context.added_evidence_ids == [e.id for e in extended.evidence[len(abstract.evidence):]]
+    assert reread.evidence == full.evidence
+    assert second_context.retrieval_status == "NO_NEW_EVIDENCE" and not second_context.added_evidence_ids
 
 
 @pytest.mark.asyncio

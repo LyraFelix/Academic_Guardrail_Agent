@@ -6,18 +6,18 @@ Run: python -m scripts.prepare_client_pilot --archive <official-tar> --output <n
 
 import argparse
 import hashlib
+import io
 import tarfile
 
-from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, sha256
+from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, read_pinned_archive
 from benchmarks.schema import GoldCase, InputCase
 
 SEED = "client-review-pilot-v1"
 
 
 def prepare(archive_path, destination, size=12):
-    if sha256(archive_path) != SCIFACT_SOURCE["sha256"]:
-        raise ValueError("Official archive checksum mismatch")
-    with tarfile.open(archive_path, "r:gz") as archive:
+    archive_bytes = read_pinned_archive(archive_path, SCIFACT_SOURCE)
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
         corpus = _raw_index(_archive_records(archive, "data/corpus.jsonl"), "doc_id")
         claims = _raw_index(_archive_records(archive, "data/claims_train.jsonl"), "id")
     pairs = {(claim_id, doc_id) for claim_id, claim in claims.items() for doc_id in claim["cited_doc_ids"]}

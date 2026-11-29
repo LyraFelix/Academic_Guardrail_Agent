@@ -11,7 +11,7 @@ import io
 from pathlib import Path
 import tarfile
 
-from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, sha256, unique_by_id, write_json
+from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, read_pinned_archive, sha256, unique_by_id, write_json
 from benchmarks.schema import GoldCase, InputCase
 
 LABELS = ("SUPPORT", "CONTRADICT", "NEI")
@@ -44,9 +44,7 @@ def select_partition(candidates, per_class, partition, used_claims, used_documen
 
 
 def prepare(archive_path, prior_inputs, destination, discovery_per_class=12, validation_per_class=8):
-    archive_bytes = archive_path.read_bytes()
-    if hashlib.sha256(archive_bytes).hexdigest() != SCIFACT_SOURCE["sha256"]:
-        raise ValueError("Official archive checksum mismatch")
+    archive_bytes = read_pinned_archive(archive_path, SCIFACT_SOURCE)
     prior_bytes = prior_inputs.read_bytes()
     previous = [InputCase.model_validate_json(line) for line in prior_bytes.decode("utf-8").splitlines() if line.strip()]
     unique_by_id(previous)

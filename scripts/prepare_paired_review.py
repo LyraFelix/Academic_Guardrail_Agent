@@ -14,7 +14,7 @@ import tarfile
 
 from academic_guardrail.core.review_models import ClientJudgment
 from benchmarks.client_comparison import ARMS, COMPARISON_PROTOCOL, make_prompt, shared_evidence
-from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, sha256, unique_by_id, write_json
+from benchmarks.datasets import SCIFACT_SOURCE, _archive_records, _raw_index, _write_dataset, read_pinned_archive, sha256, unique_by_id, write_json
 from benchmarks.runner import _code_record
 from benchmarks.schema import GoldCase, InputCase
 from scripts.client_review_batch import load_batch, prepare as prepare_batch
@@ -23,9 +23,7 @@ from scripts.prepare_client_evaluation import select_partition
 
 
 def prepare_dataset(archive_path, exclusion_paths, destination, per_class):
-    raw = archive_path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != SCIFACT_SOURCE["sha256"]:
-        raise ValueError("Official archive checksum mismatch")
+    raw = read_pinned_archive(archive_path, SCIFACT_SOURCE)
     snapshots = [path.read_bytes() for path in exclusion_paths]
     previous = unique_by_id([InputCase.model_validate_json(line) for data in snapshots
                              for line in data.decode("utf-8").splitlines() if line.strip()])

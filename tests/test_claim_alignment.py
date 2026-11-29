@@ -73,7 +73,7 @@ class TestClaimEvaluator:
             "STING activation stimulates type I interferon production.",
             "Activation of the STING pathway induces robust type I interferon responses."
         )
-        score, reason, _, alignment_state = res[0], res[1], res[2], res[3]
+        score, _, _, alignment_state, _ = res
         assert score >= 0.25
         assert alignment_state == "REVIEW_REQUIRED"
 
@@ -83,7 +83,7 @@ class TestClaimEvaluator:
             "AMPK activation directly increases cancer cell proliferation.",
             "AMPK activation inhibits cell proliferation in multiple cancer cell lines."
         )
-        score, reason, _, alignment_state = res[0], res[1], res[2], res[3]
+        _, reason, _, alignment_state, _ = res
         # Cancer cell lines and generic cell proliferation differ in scope.
         assert alignment_state == "REVIEW_REQUIRED"
         assert "相反的方向" in reason

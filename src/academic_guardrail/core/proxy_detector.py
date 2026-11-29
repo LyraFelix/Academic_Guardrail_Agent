@@ -96,48 +96,29 @@ class SystemProxyDetector:
         return None
 
     @classmethod
+    def _detect_proxy(cls) -> tuple[Optional[str], bool]:
+        """Return a representative URL and whether HTTPX needs an unconfigured-system fallback."""
+        # HTTPX reads this same mapping, including per-scheme routes and exclusions.
+        routes = urllib.request.getproxies()
+        for scheme in ("https", "http", "all"):
+            if route := routes.get(scheme):
+                return (route if "://" in route else f"http://{route}"), False
+        if routes.get("no"):
+            return None, False
+        fallback = cls.get_windows_registry_proxy() or cls.probe_local_proxy_ports()
+        return fallback, True
+
+    @classmethod
     def get_active_proxy(cls) -> Optional[str]:
-        """Returns active proxy URL from env vars, urllib, Registry, or port scan."""
-        # 1. Existing Environment Variables
-        env_proxy = (
-            os.environ.get("HTTPS_PROXY")
-            or os.environ.get("HTTP_PROXY")
-            or os.environ.get("ALL_PROXY")
-        )
-        if env_proxy:
-            return env_proxy
-
-        # 2. urllib System Proxies (reads WinInet/IE settings)
-        proxies = urllib.request.getproxies()
-        if "https" in proxies and proxies["https"]:
-            p = proxies["https"]
-            return p if p.startswith("http") else f"http://{p}"
-        if "http" in proxies and proxies["http"]:
-            p = proxies["http"]
-            return p if p.startswith("http") else f"http://{p}"
-
-        # 3. Windows Registry Direct Detection
-        reg_proxy = cls.get_windows_registry_proxy()
-        if reg_proxy:
-            return reg_proxy
-
-        # 4. Port Probing Fallback (handles cases where registry isn't updated in time)
-        return cls.probe_local_proxy_ports()
+        """Inspect configured routing or the local fallback without changing the environment."""
+        return cls._detect_proxy()[0]
 
     @classmethod
     def auto_inject_system_proxy(cls) -> Optional[str]:
-        """Detects system proxy and injects into os.environ so httpx trust_env picks it up.
-        Prints a one-line status so users know whether proxy was found.
-        """
-        proxy = cls.get_active_proxy()
-        if proxy:
-            if not os.environ.get("HTTP_PROXY"):
-                os.environ["HTTP_PROXY"] = proxy
-            if not os.environ.get("HTTPS_PROXY"):
-                os.environ["HTTPS_PROXY"] = proxy
-            if not os.environ.get("ALL_PROXY"):
-                os.environ["ALL_PROXY"] = proxy
-            logger.debug("[proxy] System proxy detected: %s — injected into environment.", proxy)
-        else:
-            logger.debug("[proxy] No active proxy detected; international API calls may time out without a proxy.")
+        """Supply a fallback only when HTTPX has no system route or exclusion to honor."""
+        proxy, from_fallback = cls._detect_proxy()
+        if proxy and from_fallback:
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                os.environ.setdefault(key, proxy)
+            logger.debug("[proxy] Configured fallback proxy for HTTP clients.")
         return proxy

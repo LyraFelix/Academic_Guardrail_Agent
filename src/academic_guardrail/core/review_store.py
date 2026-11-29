@@ -20,13 +20,30 @@ def content_digest(value: dict) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _read_object(path: Path) -> dict:
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict):
+        raise ValueError(f"Invalid saved record format in {path.name}: expected a JSON object")
+    return saved
+
+
+def _read_snapshot(path: Path, field: str) -> dict:
+    saved = _read_object(path)
+    content = saved.get(field)
+    if not isinstance(content, dict):
+        raise ValueError(f"Invalid {field} snapshot format")
+    if content_digest(content) != saved.get("sha256"):
+        raise ValueError(f"Stored {field} checksum mismatch")
+    return content
+
+
 class ReviewStore:
     def __init__(self, directory: Path | None = None):
         configured = os.environ.get("ACADEMIC_GUARDRAIL_REVIEW_DIR")
         self.directory = Path(directory or configured or cache._DEFAULT_CACHE_DIR / "claim_reviews")
 
     def _path(self, identifier: str, kind: str) -> Path:
-        if not re.fullmatch(r"[a-f0-9]{32}", identifier):
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{32}", identifier):
             raise ValueError("Invalid review/packet ID")
         return self.directory / f"{identifier}.{kind}.json"
 
@@ -44,10 +61,7 @@ class ReviewStore:
         return digest
 
     def load_packet(self, packet_id: str) -> ReviewPacket:
-        saved = json.loads(self._path(packet_id, "packet").read_text(encoding="utf-8"))
-        if content_digest(saved["packet"]) != saved["sha256"]:
-            raise ValueError("Review packet checksum mismatch")
-        packet = ReviewPacket.model_validate(saved["packet"])
+        packet = ReviewPacket.model_validate(_read_snapshot(self._path(packet_id, "packet"), "packet"))
         if packet.packet_id != packet_id:
             raise ValueError("Stored packet ID differs from requested ID")
         return packet
@@ -57,7 +71,7 @@ class ReviewStore:
         digest = content_digest(packet.model_dump(mode="json"))
         if digest != expected_packet_sha256:
             raise ValueError("Stored packet differs from the client-reviewed snapshot")
-        context = self.load_context(packet_id)
+        context = self._context_for(packet)
         binding = (packet.reference or {}).get("manuscript_occurrence")
         if binding:
             self.check_current_manuscript(binding)
@@ -90,20 +104,20 @@ class ReviewStore:
                 raise ValueError("Review ID occurs in multiple manuscripts")
             if matches:
                 path = matches[0]
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = _read_object(path)
         if record.get("review_id") != review_id:
             raise ValueError("Stored review ID differs from requested ID")
         unsigned = {key: value for key, value in record.items() if key != "review_sha256"}
         digest = content_digest(unsigned)
         if "review_sha256" in record and record["review_sha256"] != digest:
             raise ValueError("Review record checksum mismatch")
-        packet = self.load_packet(record["packet_id"])
+        packet = self.load_packet(record.get("packet_id"))
         if record.get("packet_sha256") != content_digest(packet.model_dump(mode="json")):
             raise ValueError("Review record no longer matches its packet")
-        checked = validate_client_judgment(packet, ClientJudgment.model_validate(record["judgment"]))
+        checked = validate_client_judgment(packet, ClientJudgment.model_validate(record.get("judgment")))
         if record.get("quotes") != checked["quotes"] or record.get("semantic_judgment_verified") is not False:
             raise ValueError("Saved review quote links or verification boundary differ from the packet")
-        context = self.load_context(packet.packet_id)
+        context = self._context_for(packet)
         if context is not None:
             if "review_sha256" not in record:
                 raise ValueError("A local workflow review requires its stored record checksum")
@@ -125,10 +139,9 @@ class ReviewStore:
 
     def load_manuscript(self, manuscript_id: str) -> dict:
         path = self._path(manuscript_id, "manuscript")
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        snapshot = saved["manuscript"]
-        if snapshot["manuscript_id"] != manuscript_id or content_digest(snapshot) != saved["sha256"]:
-            raise ValueError("Manuscript snapshot ID or checksum mismatch")
+        snapshot = _read_snapshot(path, "manuscript")
+        if snapshot.get("manuscript_id") != manuscript_id:
+            raise ValueError("Manuscript snapshot ID mismatch")
         return snapshot
 
     def check_current_manuscript(self, binding: dict) -> None:
@@ -138,6 +151,7 @@ class ReviewStore:
         if (binding["manuscript_sha256"] != snapshot["manuscript_sha256"]
                 or binding["document_path"] != snapshot["document_path"]
                 or binding["citation_id"] != row.get("citation_id")
+                or binding.get("clause_review_version") != snapshot.get("clause_review_version")
                 or binding["root_packet_id"] != row.get("packet_id")):
             raise ValueError("Packet does not belong to the saved manuscript occurrence")
         status = snapshot_bytes(snapshot["document_path"], snapshot["manuscript_sha256"])[1]
@@ -154,17 +168,16 @@ class ReviewStore:
                         {"sha256": content_digest(content), "context": content})
 
     def load_context(self, packet_id: str) -> LocalReviewContext | None:
-        packet = self.load_packet(packet_id)
-        path = self._path(packet_id, "context")
+        return self._context_for(self.load_packet(packet_id))
+
+    def _context_for(self, packet: ReviewPacket) -> LocalReviewContext | None:
+        path = self._path(packet.packet_id, "context")
         if not path.exists():
             if (packet.reference or {}).get("local_source_binding"):
                 raise ValueError("Local source context is missing; prepare a fresh packet")
             return None
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        if content_digest(saved["context"]) != saved["sha256"]:
-            raise ValueError("Local context checksum mismatch")
-        context = LocalReviewContext.model_validate(saved["context"])
-        if context.packet_id != packet_id or context.packet_sha256 != content_digest(packet.model_dump(mode="json")):
+        context = LocalReviewContext.model_validate(_read_snapshot(path, "context"))
+        if context.packet_id != packet.packet_id or context.packet_sha256 != content_digest(packet.model_dump(mode="json")):
             raise ValueError("Local context does not match the stored packet")
         self._check_source_binding(packet, context)
         return context
@@ -198,11 +211,11 @@ class ReviewStore:
         request_path = self._path(packet_id, "followup_request")
         if not request_path.is_file():
             return None
-        request = json.loads(request_path.read_text(encoding="utf-8"))
+        request = _read_object(request_path)
         result_path = self._path(packet_id, "followup_result")
         if not result_path.is_file():
             return {**request, "status": "NO_SAVED_RESULT"}
-        result = json.loads(result_path.read_text(encoding="utf-8"))
-        if any(result.get(key) != request[key] for key in ("review_id", "review_sha256", "gap_index")):
+        result = _read_object(result_path)
+        if any(key not in request or result.get(key) != request[key] for key in ("review_id", "review_sha256", "gap_index")):
             raise ValueError("Follow-up request and result belong to different judgments")
         return result

@@ -20,7 +20,7 @@ from benchmarks.client_comparison import ARMS, make_prompt, raw_prediction
 from benchmarks.datasets import sha256, write_json
 from benchmarks.runner import _code_record
 from scripts.client_review_batch import call, load_batch, now, server
-from scripts.codex_review_client import MODEL, REASONING, invoke
+from scripts.codex_review_client import MODEL, REASONING, check_isolation, invoke
 
 
 def load_plan(plan_path, batch):
@@ -119,10 +119,12 @@ def run(plan_path, batch, output, timeout=120):
                 "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(), "model": plan["model"],
                 "reasoning": plan["reasoning"], "planned_decisions": len(prompts),
                 "attempted": 0, "timeout_seconds": timeout, "max_parallel": 3}
-    manifest["cli_version"] = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=True).stdout.strip()
     receipts, rows = [], []
+    seen_threads = set()
     indexed = {packet["id"]: packet for packet in packets}
     try:
+        manifest["cli_version"] = subprocess.run(["codex", "--version"], capture_output=True, text=True,
+                                                 check=True, timeout=15).stdout.strip()
         with (output / "attempts.jsonl").open("x", encoding="utf-8") as attempts:
             with ThreadPoolExecutor(max_workers=3) as executor:
                 for start in range(0, len(prompts), 3):
@@ -141,12 +143,7 @@ def run(plan_path, batch, output, timeout=120):
                         manifest["attempted"] += 1
                     print(json.dumps({"completed": len(rows), "planned": len(prompts),
                                       "execution_errors": sum(row["prediction"] == "ERROR" for row in rows)}), flush=True)
-                    if any(receipt.get("tool_items") or receipt.get("event_stream_valid") is False
-                           or receipt.get("error") in {"unexpected_tool_use", "invalid_event_stream"}
-                           for receipt in receipts[-len(futures):]):
-                        raise RuntimeError("Isolation could not be verified; stop before further model calls")
-                    if all(receipt.get("error") for receipt in receipts[-len(futures):]):
-                        raise RuntimeError("All concurrent attempts failed; preserve artifacts and stop before more calls")
+                    check_isolation(receipts[-len(futures):], seen_threads)
         manifest["mcp_record_seconds"] = asyncio.run(record_mcp(batch, output / "mcp_records", indexed, rows, receipts))
         write_json(output / "rows.json", rows)
         load_plan(plan_path, batch)

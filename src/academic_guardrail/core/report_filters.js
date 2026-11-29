@@ -58,8 +58,8 @@
     const target = document.getElementById(hash.slice(1));
     if (target?.matches('.citation-card[hidden]')) resetFilters();
   }
-  document.querySelector('.masthead').addEventListener('click', event => {
-    const link = event.target.closest('a[data-sky-link]');
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[data-sky-link], a[data-record-link]');
     if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) revealRecord(link.hash);
   });
   window.addEventListener('hashchange', () => revealRecord(window.location.hash));

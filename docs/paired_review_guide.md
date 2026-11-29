@@ -65,7 +65,7 @@ python -m scripts.run_paired_review --plan benchmarks/runs/paired_data_01/plan/p
 python -m scripts.score_paired_review --run benchmarks/runs/paired_model_01 --gold benchmarks/runs/paired_data_01/dataset/gold.jsonl --output benchmarks/runs/paired_metrics_01.json
 ```
 
-模型固定配置在 `codex_review_client.py`，当前请求 `gpt-6.1-sol`、推理 `high`。改变配置须重新准备计划，不能沿用旧运行目录。CLI 版本、每次命令、提示、输出格式、原始事件、最终答案及 token 均保留；缺失用量为未知，不补成零。
+当前适配器 `codex_review_client.py` 请求 `gpt-6.1-terra`，推理设置为 `max`。历史 30 条样本的对照实验请求了 `gpt-6.1-sol` 和 `high`。准备新计划时，脚本会写入本次模型与推理设置。每次调用会保留 CLI 版本、命令、提示、输出格式、原始事件、最终答案和可取得的 token 用量。缺失用量记为未知。[历史对照结果](paired_review_results.md)
 
 每个样本每组启动一个新的临时上下文，没有恢复旧会话。运行器请求关闭记忆、技能、外部工具和联网，采用空临时工作目录；本机版本的诊断仍显示工具定义及技能元数据可能存在。已观察到的零工具调用不能证明工具完全不可用，故一旦实际调用工具或事件无法解析就停止后续批次。这个对照是受控 Codex 客户端流程，不是去掉所有系统提示的裸模型 API。配置和运行方式参见 [OpenAI 非交互模式文档](https://learn.chatgpt.com/docs/non-interactive-mode)与[配置说明](https://learn.chatgpt.com/docs/config-file/config-reference)。
 

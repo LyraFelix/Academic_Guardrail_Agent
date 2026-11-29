@@ -9,7 +9,7 @@ from academic_guardrail.core.local_review import save_initial_packet
 from academic_guardrail.core.models import VerificationStatus
 from academic_guardrail.core.ref_store import LocalRefStore
 from academic_guardrail.core.result_formatter import format_citation_confirmation
-from academic_guardrail.core.review_instructions import REVIEW_INSTRUCTIONS
+from academic_guardrail.core.review_instructions import MANUSCRIPT_CLAUSE_INSTRUCTIONS, REVIEW_INSTRUCTIONS
 from academic_guardrail.core.review_store import ReviewStore, content_digest
 from academic_guardrail.core.service import AuditService
 
@@ -23,7 +23,7 @@ Keep NEEDS_CONFIRMATION rows for the author to resolve against the bibliography;
 paper or submit a judgment for them. Preserve BLOCKED rows and parsing diagnostics.
 Finally call generate_manuscript_review_report
 with manuscript_id and the requested new .html output_path. It finds all saved reviews for this
-manuscript. Report current results and historical judgments separately."""
+manuscript. Report current results and historical judgments separately.""" + "\n" + MANUSCRIPT_CLAUSE_INSTRUCTIONS
 
 
 def _blocked_reason(reference):
@@ -50,7 +50,7 @@ async def prepare_manuscript(file_path: str, refs_dir: str, initial_scope: str, 
 
     raw = document.read_bytes()
     manuscript = {"manuscript_id": uuid4().hex, "manuscript_sha256": hashlib.sha256(raw).hexdigest(),
-                  "document_path": str(document)}
+                  "document_path": str(document), "clause_review_version": 1}
     parsed = service.parser.parse(str(document), source_bytes=raw)
     references = LocalRefStore(str(root), excluded_paths=[document])
     report, prepared = await service.audit_parsed_document(str(document), parsed, references)
@@ -63,7 +63,7 @@ async def prepare_manuscript(file_path: str, refs_dir: str, initial_scope: str, 
         reference = matched.result
         paper = papers.get(matched.local_path)
         row = {"occurrence_id": claim.occurrence_id, "citation_id": claim.citation_id,
-               "claim": claim.claim_sentence, "marker": claim.marker,
+               "claim": claim.claim_sentence, "marker": claim.marker, "sentence_start": claim.sentence_start,
                "location": claim.location.model_dump(mode="json"), "reference_status": reference.status.value,
                "citation_text": reference.citation.raw_text, "title": reference.verified_title or reference.citation.title,
                "doi": reference.verified_doi or reference.citation.doi,

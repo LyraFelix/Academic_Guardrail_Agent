@@ -8,6 +8,9 @@ from academic_guardrail.core.models import Citation, EvidencePassage
 from academic_guardrail.core.review_models import MissingEvidence, ReviewModel
 
 
+LOCAL_SEARCH_SCOPE = "same_local_paper_body_excluding_bibliography"
+
+
 class LocalSource(ReviewModel):
     path: str
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -22,7 +25,7 @@ class LocalSearchResult(ReviewModel):
     passages: list[EvidencePassage]
     matched_passages: int
     total_passages: int
-    search_scope: str = "same_local_paper_body_excluding_bibliography"
+    search_scope: str = LOCAL_SEARCH_SCOPE
 
 
 class LocalReviewContext(ReviewModel):
@@ -41,4 +44,4 @@ class LocalReviewContext(ReviewModel):
     added_evidence_ids: list[str] = Field(default_factory=list)
     matched_passages: int = 0
     total_passages: int = 0
-    search_scope: str = "same_local_paper_body_excluding_bibliography"
+    search_scope: str = LOCAL_SEARCH_SCOPE
